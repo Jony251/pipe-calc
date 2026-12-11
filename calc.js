@@ -187,22 +187,54 @@
       }
     }
     // юнистрат, который пользователь разложил сам
+    const m2 = v => String(Math.round(v * 100) / 100).replace('.', ',');
+    const byId = new Map(segs.map(s => [s.id, s])), hosts = new Map(), covered = {};
+    for (const s of segs) if (s.hang === 'M') for (const z of s.struts || []) hosts.set(z.id, z);
     for (const s of manual) {
-      const [step, stepBad] = stepOf(s.d), list = [...(s.struts || [])].sort((a, b) => a.from - b.from);
-      const say = text => warn('hang', `Труба Ø${s.d}, ${String(s.len).replace('.', ',')} м: ${text}`, { seg: s.id });
-      let end = 0, gap = 0;
-      for (const z of list) {
-        const L = z.to - z.from;
+      const [step, stepBad] = stepOf(s.d);
+      const say = text => warn('hang', `Труба Ø${s.d}, ${m2(s.len)} м: ${text}`, { seg: s.id });
+      for (const z of s.struts || []) {
+        const L = z.to - z.from, host = z.host && z.host !== z.id && hosts.get(z.host), shared = host && !host.host;
         if (z.to > s.len + EPS) say('юнистрат длиннее трубы');
-        if (z.supports.length < 2) say(`мало опор у юнистрата (${z.supports.length}), нужно хотя бы две`);
-        if (z.from - end > step / 100 + EPS) gap += z.from - end;
-        end = Math.max(end, z.to);
-        layStrut(L, z.joined);
-        hangers(s.d, ceil(L * 100 / step) + 1, z.drop > 0 ? z.drop : null, stepBad);
-        for (const u of z.supports) support(u.type, 1, u.rod > 0 ? u.rod : null, false);
+        if (shared) { if (L > host.to - host.from + EPS) say('общий юнистрат короче, чем нужно этой трубе'); }
+        else {
+          if (z.supports.length < 2) say(`мало опор у юнистрата (${z.supports.length}), нужно хотя бы две`);
+          layStrut(L, z.joined);
+          for (const u of z.supports) support(u.type, 1, u.rod > 0 ? u.rod : null, false);
+        }
+        const drop = z.drop > 0 ? z.drop : null, cov = covered[s.id] ||= [];
+        if (z.rods) for (const r of z.rods) { hangers(s.d, 1, r.len > 0 ? r.len : drop, false); cov.push(r.at); }
+        else {
+          const n = ceil(L * 100 / step);
+          hangers(s.d, n + 1, drop, stepBad);
+          for (let i = 0; i <= n; i++) cov.push(z.from + L * i / n);
+        }
       }
-      if (s.len - end > step / 100 + EPS) gap += s.len - end;
-      if (gap > EPS) say(`${String(Math.round(gap * 100) / 100).replace('.', ',')} м без подвеса`);
+    }
+    // поперечный юнистрат под несколькими линиями
+    for (const x of project.cross || []) {
+      const ref = { cross: x.id }, hits = x.hits.filter(t => byId.has(t.seg));
+      if (!hits.length) continue;
+      if (!(x.len > 0)) { incomplete = true; warn('cross', 'Поперечный юнистрат без длины', ref); }
+      const first = byId.get(hits[0].seg), vec = s => dirOf(nodes[s.a], nodes[s.b]);
+      let out = 0;
+      for (let i = 0; i < x.count; i++) {
+        if (x.len > 0) layStrut(x.len, true);
+        support(x.supType, x.supN, x.supRod > 0 ? x.supRod : null, false);
+        for (const t of hits) {
+          const s = byId.get(t.seg), at = t.at + i * x.every * (dot(vec(first), vec(s)) < 0 ? -1 : 1);
+          hangers(s.d, 1, t.len > 0 ? t.len : null, false);
+          (covered[s.id] ||= []).push(at);
+          if (s.len > 0 && (at < -EPS || at > s.len + EPS)) out++;
+        }
+      }
+      if (out) warn('cross', `Поперечный юнистрат: ${out} шпилек за краем трубы. Уменьши количество или шаг`, ref);
+    }
+    for (const s of manual) {
+      const [step] = stepOf(s.d), pts = [...(covered[s.id] || [])].sort((a, b) => a - b);
+      let gap = 0, last = 0;
+      for (const v of [...pts, s.len]) { if (v - last > step / 100 + 0.011) gap += v - last; last = Math.max(last, v); }
+      if (gap > EPS) warn('hang', `Труба Ø${s.d}, ${m2(s.len)} м: ${m2(gap)} м без подвеса`, { seg: s.id });
     }
     const sticks = {};
     for (const [d, list] of Object.entries(pieces)) {

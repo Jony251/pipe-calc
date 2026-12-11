@@ -179,3 +179,32 @@ test('ручной и авто на одной прямой', () => {
   const p = P([[0,0,0],[1,0,0],[2,0,0]], [[0,1,50,3,'A'],[1,2,50,3,'M']]); p.segs[1].struts = [strutOf(0, 3, [[0,'A'],[3,'A']])];
   const r = runPE(p); assert.equal(q(r,'clamp:50'), 14); assert.equal(q(r,'strut'), 3);
 });
+
+// ---------- свои шпильки и общий юнистрат ----------
+test('свои шпильки: считаются ровно они', () => {
+  const r = runPE(man(3, [strutOf(0, 3, [[0,'A'],[3,'A']], { rods: [{ at: 0, len: 1 }, { at: 0.5, len: 0.4 }, { at: 1, len: null }] })]));
+  assert.equal(q(r,'clamp:50'), 3); assert.match(r.items.find(i => i.key === 'rod').note, /1 × 1 м.*1 × 0,4 м.*1 × 0,3 м/);
+  assert.ok(r.warnings.some(w => w.kind === 'hang' && /2 м без/.test(w.text)));
+});
+const two = (hostId, extra = {}) => { const p = P([[0,0,0],[1,0,0],[0,1,0],[1,1,0]], [[0,1,50,3,'M'],[2,3,32,3,'M']]);
+  p.segs[0].struts = [strutOf(0, 3, [[0,'A'],[3,'A']], { id: 'h' })]; p.segs[1].struts = [strutOf(0, 3, [[0,'A'],[3,'A']], { id: 'k', host: hostId, ...extra })]; return p; };
+test('две линии на одном юнистрате: юнистрат и опоры один раз', () => {
+  const r = runPE(two('h')), own = runPE(two(null));
+  assert.equal(q(r,'strut'), 2); assert.equal(q(own,'strut'), 3);
+  assert.equal(q(r,'clamp:50'), 7); assert.equal(q(r,'clamp:32'), 7); assert.equal(q(r,'nut'), 14*2 + 2*2);
+});
+test('общий юнистрат исчез: считаем свой', () => assert.equal(q(runPE(two('нет такого')),'strut'), 3));
+test('общий юнистрат короче: предупреждение', () => {
+  const p = two('h'); p.segs[1].len = 5; p.segs[1].struts[0].to = 5; assert.ok(runPE(p).warnings.some(w => /короче/.test(w.text)));
+});
+const crossP = x => { const p = P([[0,0,0],[1,0,0],[0,1,0],[1,1,0]], [[0,1,50,2,'M'],[2,3,32,2,'M']]);
+  p.cross = [{ id: 'x', len: 0.6, supType: 'B', supN: 2, supRod: null, count: 5, every: 0.5, hits: [{ seg: 's0', at: 0, len: 0.5 }, { seg: 's1', at: 0, len: null }], ...x }]; return p; };
+test('поперечный юнистрат x5 под двумя линиями', () => {
+  const r = runPE(crossP()); assert.equal(q(r,'clamp:50'), 5); assert.equal(q(r,'clamp:32'), 5);
+  assert.equal(q(r,'console'), 10); assert.equal(q(r,'strut'), 2); // 5 x 0.6 = 1 палка + запас
+  assert.ok(!r.warnings.some(w => w.kind === 'hang'));
+});
+test('поперечный без длины и за краем трубы: предупреждения', () => {
+  assert.equal(runPE(crossP({ len: null })).incomplete, true);
+  assert.ok(runPE(crossP({ count: 9 })).warnings.some(w => /за краем/.test(w.text)));
+});
