@@ -138,3 +138,44 @@ test('PE: фитинги и мак"т', () => {
 test('PE: угла 90° на 315 нет, предупреждение', () => {
   const r = runPE(P([[0,0,0],[1,0,0],[1,1,0]], [[0,1,315,4],[1,2,315,4]])); assert.ok(r.warnings.some(w => w.kind === 'catalog'));
 });
+
+// ---------- юнистрат вручную (hang 'M') ----------
+const man = (len, struts, d = 50) => { const p = line(d, len, 'M'); p.segs[0].struts = struts; return p; };
+const strutOf = (from, to, sup = [], o = {}) => ({ id: 'z' + from, from, to, joined: true, drop: null, supports: sup.map(([at, type, rod]) => ({ at, type, rod: rod ?? null })), ...o });
+test('юнистрат 8 м = 3+3+2: два стыка', () => {
+  const r = runPE(man(8, [strutOf(0, 8, [[0,'A'],[4,'A'],[8,'A']])]));
+  assert.equal(q(r,'joint'), 2); assert.equal(q(r,'channelNut'), 8);
+  assert.equal(q(r,'strut'), 4);                // 3 палки + запас
+  assert.equal(q(r,'clamp:50'), 17); assert.equal(q(r,'nut'), 17*2 + 3*2);
+});
+test('стыки не скрепляем: соединителей нет', () => assert.equal(q(runPE(man(8, [strutOf(0, 8, [[0,'A'],[8,'A']], { joined: false })])),'joint'), 0));
+test('авто: стыки тоже считаются', () => assert.equal(q(runPE(line(50, 8)),'joint'), 2));
+test('ручные опоры разных типов', () => {
+  const r = runPE(man(3, [strutOf(0, 3, [[0,'A'],[1,'B'],[3,'C']])]));
+  assert.equal(q(r,'console'), 1); assert.equal(q(r,'angle'), 3); assert.equal(q(r,'channelNut'), 12); assert.equal(q(r,'anchor'), 4);
+});
+test('опуск 1 м: шпилька и раскрой', () => {
+  const r = runPE(man(3, [strutOf(0, 3, [[0,'A',0.5],[3,'A',0.5]], { drop: 1 })]));
+  const rod = r.items.find(i => i.key === 'rod');
+  assert.ok(Math.abs(rod.qty - (7 + 1)) < 1e-9); assert.equal(rod.assumed, false);
+  assert.match(rod.note, /7 × 1 м/); assert.match(rod.note, /2 × 0,5 м/);
+});
+test('опуск на авто-подвесе', () => {
+  const p = line(50, 3); p.segs[0].drop = 1; assert.ok(Math.abs(q(runPE(p),'rod') - (7 + 3*0.15)) < 0.06);
+});
+test('разный опуск на одной прямой не занижает', () => {
+  const p = P([[0,0,0],[1,0,0],[2,0,0]], [[0,1,50,3],[1,2,50,3]]); p.segs[0].drop = 1; p.segs[1].drop = 0.2;
+  assert.ok(q(runPE(p),'rod') >= 7*1 + 7*0.2);
+});
+test('часть трубы без подвеса: предупреждение', () => {
+  assert.ok(runPE(man(8, [strutOf(0, 3, [[0,'A'],[3,'A']])])).warnings.some(w => w.kind === 'hang' && /5 м/.test(w.text)));
+  assert.ok(!runPE(man(8, [strutOf(0, 8, [[0,'A'],[8,'A']])])).warnings.some(w => w.kind === 'hang'));
+});
+test('одна опора и юнистрат длиннее трубы: предупреждения', () => {
+  assert.ok(runPE(man(3, [strutOf(0, 3, [[1,'A']])])).warnings.some(w => w.kind === 'hang' && /опор/.test(w.text)));
+  assert.ok(runPE(man(3, [strutOf(0, 5, [[0,'A'],[5,'A']])])).warnings.some(w => w.kind === 'hang' && /длиннее/.test(w.text)));
+});
+test('ручной и авто на одной прямой', () => {
+  const p = P([[0,0,0],[1,0,0],[2,0,0]], [[0,1,50,3,'A'],[1,2,50,3,'M']]); p.segs[1].struts = [strutOf(0, 3, [[0,'A'],[3,'A']])];
+  const r = runPE(p); assert.equal(q(r,'clamp:50'), 14); assert.equal(q(r,'strut'), 3);
+});

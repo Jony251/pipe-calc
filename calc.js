@@ -5,8 +5,8 @@
   // новая опора: Т-консоль на 2 анкерах или «Г» с диагональю: 3 уголка, 12 винтов с кубиком.
   // assumed = мои допущения, пока пользователь не подтвердит.
   const HANG = { rodLen: 0.3, rodNut: 2, rodWasher: 2, attEvery: 1.5, attRod: 0.15, attNut: 2, attWasher: 2, strutBar: 3,
-    tAnchor: 2, cAngle: 3, cNut: 12, cStrut: 1.2, cAnchor: 2, steps: {},
-    assumed: ['rodLen', 'attEvery', 'attRod', 'cStrut', 'cAnchor'] };
+    tAnchor: 2, cAngle: 3, cNut: 12, cStrut: 1.2, cAnchor: 2, jointNut: 4, steps: {},
+    assumed: ['rodLen', 'attEvery', 'attRod', 'cStrut', 'cAnchor', 'jointNut'] };
   // сколько палок длиной bar нужно на куски list (обрезки идут в дело)
   function bars(list, bar) {
     const bins = [], pieces = [];
@@ -123,13 +123,14 @@
       if (row !== null) return [DATA.spacing[row][DATA.diameters.indexOf(d)], false];
       return DATA.knownStep[d] ? [DATA.knownStep[d], false] : [DATA.defaultStep, true];
     };
-    const meters = {}, pieces = {}, spacingCm = {}, runs = {};
+    const meters = {}, pieces = {}, spacingCm = {}, runs = {}, manual = [], cuts = new Map();
     for (const s of segs) {
       if (!(s.len > 0)) { incomplete = true; warn('len', `Участок Ø${s.d} без длины`, { seg: s.id }); continue; }
-      const r = runs[find(s.id)] ||= { d: s.d, len: 0, modes: {} };
+      const r = runs[find(s.id)] ||= { d: s.d, len: 0, modes: {}, parts: [], manual: 0 };
       r.len += s.len;
       const mode = s.hang || 'A';
-      r.modes[mode] = (r.modes[mode] || 0) + s.len;
+      if (mode === 'M') { r.manual += s.len; manual.push(s); }
+      else { r.modes[mode] = (r.modes[mode] || 0) + s.len; if (mode !== 'none') r.parts.push({ len: s.len, drop: s.drop > 0 ? s.drop : null }); }
       meters[s.d] = (meters[s.d] || 0) + s.len;
     }
     const G = 'Крепёж', small = 1 + (st.smallReserve || 0) / 100, tally = new Map(), strut = [];
@@ -140,34 +141,68 @@
       t.qty += qty; t.assumed ||= assumed; tally.set(key, t);
     };
     const nuts = (n, w, a) => { part('nut', 'Гайка', 'אום', n, a); part('washer', 'Шайба', 'דיסקית', w, a); };
+    // шпильки: n штук длиной len
+    const rods = (n, len, a) => {
+      part('rod', 'Шпилька', 'מוט הברגה', n * len, a, 'м');
+      const c = Math.round(len * 100) / 100; cuts.set(c, (cuts.get(c) || 0) + n);
+    };
+    const hangers = (d, n, drop, a) => {
+      part(`clamp:${d}`, `Шелет (хомут) ${d}`, `שלה / חבק ${d}`, n, a);
+      rods(n, drop ?? h.rodLen, a || (drop == null && bad('rodLen')));
+      nuts(n * h.rodNut, n * h.rodWasher, a);
+    };
+    const support = (type, k, rod, a) => {
+      rods(k, rod ?? h.attRod, a || (rod == null && bad('attRod')));
+      nuts(k * h.attNut, k * h.attWasher, a);
+      if (type === 'B') { part('console', 'Т-консоль из юнистрата', 'קונזולה / זרוע', k, a); part('anchor', 'Анкер', "ג'מבו", k * h.tAnchor, a); }
+      if (type === 'C') {
+        part('angle', 'Уголок для юнистрата', 'זווית ליוניסטרט', k * h.cAngle, a);
+        part('channelNut', 'Винт с кубиком', 'בורג + אום תעלה', k * h.cNut, a);
+        part('anchor', 'Анкер', "ג'מבו", k * h.cAnchor, a || bad('cAnchor'));
+        for (let i = 0; i < k; i++) strut.push(h.cStrut);
+        strutBad = true;
+      }
+    };
+    const layStrut = (L, joined) => {
+      strut.push(L);
+      const n = joined ? ceil(L / h.strutBar) - 1 : 0;
+      if (n > 0) { part('joint', 'Соединитель юнистрата', 'מחבר ליוניסטרט', n, false); part('channelNut', 'Винт с кубиком', 'בורג + אום תעלה', n * h.jointNut, bad('jointNut')); }
+    };
     for (const r of Object.values(runs)) {
       const { d, len } = r, joints = ceil(len / stick) - 1;
       if (joints > 0) add(`coupling:${d}`, 'Фитинги', `Муфта ${d}`, `מצמד ${d}`, joints, { sku: DATA.coupling[d] || '', assumed: !st.stick && !!DATA.stickAssumed });
       (pieces[d] ||= []).push(len);
       const [step, stepBad] = stepOf(d); spacingCm[d] = step;
       if (stepBad && !warnings.some(w => w.kind === 'step' && w.d === d)) warn('step', `Шаг подвеса для Ø${d} не задан, принял ${step} см. Проверь`, { d });
-      const hung = len - (r.modes.none || 0);
+      const hung = len - (r.modes.none || 0) - r.manual;
       if (hung > EPS) {
-        const n = ceil(hung * 100 / step) + 1;
-        part(`clamp:${d}`, `Шелет (хомут) ${d}`, `שלה / חבק ${d}`, n, stepBad);
-        part('rod', 'Шпилька', 'מוט הברגה', n * h.rodLen, stepBad || bad('rodLen'), 'м');
-        nuts(n * h.rodNut, n * h.rodWasher, stepBad);
+        const drops = new Set(r.parts.map(p => p.drop));
+        if (drops.size === 1) hangers(d, ceil(hung * 100 / step) + 1, [...drops][0], stepBad);
+        else for (const p of r.parts) hangers(d, ceil(p.len * 100 / step) + 1, p.drop, stepBad);
       }
       for (const m of ['A', 'B', 'C']) {
         const L = r.modes[m]; if (!L) continue;
-        strut.push(L);
-        const k = ceil(L / h.attEvery) + 1, a = bad('attEvery');
-        part('rod', 'Шпилька', 'מוט הברגה', k * h.attRod, a || bad('attRod'), 'м');
-        nuts(k * h.attNut, k * h.attWasher, a);
-        if (m === 'B') { part('console', 'Т-консоль из юнистрата', 'קונזולה / זרוע', k, a); part('anchor', 'Анкер', "ג'מבו", k * h.tAnchor, a); }
-        if (m === 'C') {
-          part('angle', 'Уголок для юнистрата', 'זווית ליוניסטרט', k * h.cAngle, a);
-          part('channelNut', 'Винт с кубиком', 'בורג + אום תעלה', k * h.cNut, a);
-          part('anchor', 'Анкер', "ג'מבו", k * h.cAnchor, a || bad('cAnchor'));
-          for (let i = 0; i < k; i++) strut.push(h.cStrut);
-          strutBad = true;
-        }
+        layStrut(L, true);
+        support(m, ceil(L / h.attEvery) + 1, null, bad('attEvery'));
       }
+    }
+    // юнистрат, который пользователь разложил сам
+    for (const s of manual) {
+      const [step, stepBad] = stepOf(s.d), list = [...(s.struts || [])].sort((a, b) => a.from - b.from);
+      const say = text => warn('hang', `Труба Ø${s.d}, ${String(s.len).replace('.', ',')} м: ${text}`, { seg: s.id });
+      let end = 0, gap = 0;
+      for (const z of list) {
+        const L = z.to - z.from;
+        if (z.to > s.len + EPS) say('юнистрат длиннее трубы');
+        if (z.supports.length < 2) say(`мало опор у юнистрата (${z.supports.length}), нужно хотя бы две`);
+        if (z.from - end > step / 100 + EPS) gap += z.from - end;
+        end = Math.max(end, z.to);
+        layStrut(L, z.joined);
+        hangers(s.d, ceil(L * 100 / step) + 1, z.drop > 0 ? z.drop : null, stepBad);
+        for (const u of z.supports) support(u.type, 1, u.rod > 0 ? u.rod : null, false);
+      }
+      if (s.len - end > step / 100 + EPS) gap += s.len - end;
+      if (gap > EPS) say(`${String(Math.round(gap * 100) / 100).replace('.', ',')} м без подвеса`);
     }
     const sticks = {};
     for (const [d, list] of Object.entries(pieces)) {
@@ -179,7 +214,8 @@
     if (strut.length) add('strut', G, `Юнистрат (палки по ${h.strutBar} м)`, 'יוניסטרט', ceil(bars(strut, h.strutBar) * 1.05), { assumed: strutBad });
     for (const [key, t] of tally) {
       const v = t.qty * small;
-      add(key, G, t.name, t.he, t.unit === 'м' ? ceil(v * 10) / 10 : ceil(v), { unit: t.unit, assumed: t.assumed });
+      add(key, G, t.name, t.he, t.unit === 'м' ? ceil(v * 10) / 10 : ceil(v), { unit: t.unit, assumed: t.assumed,
+        ...(key === 'rod' && { note: 'нарезать: ' + [...cuts].sort((a, b) => b[0] - a[0]).map(([c, n]) => `${n} × ${String(c).replace('.', ',')} м`).join(', ') }) });
     }
 
     // --- кольца: сходятся ли размеры ---

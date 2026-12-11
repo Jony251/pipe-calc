@@ -3,12 +3,13 @@
 const { calc, diff, HANG } = PIPE_CALC;
 const SYS = { PE: PIPE_DATA_PE, PPR: PIPE_DATA };
 const SYS_NAME = { PE: 'PE + электрофитинги Plasson', PPR: 'PP-R Polyroll (Huliot)' };
-const HANG_NAME = { A: 'Юнистрат к существующей опоре', B: 'Новая опора: Т-консоль', C: 'Новая опора: «Г» с диагональю', shared: 'На соседнем юнистрате (общий)', none: 'Без подвеса' };
+const HANG_NAME = { A: 'Юнистрат к существующей опоре', B: 'Новая опора: Т-консоль', C: 'Новая опора: «Г» с диагональю', shared: 'На соседнем юнистрате (общий)', none: 'Без подвеса', M: 'Юнистрат ставлю сам' };
+const SUP_NAME = { A: 'К существующей опоре', B: 'Т-консоль', C: '«Г» с диагональю' };
 const END_NAME = { connect: 'Подключение, ничего не нужно', cap: 'Заглушка', valve: 'Кран', thread: 'Переход на резьбу' };
 const HANG_FIELDS = [['rodLen', 'Шпилька к шелету, длина, м'], ['rodNut', 'Гаек на шпильку'], ['rodWasher', 'Шайб на шпильку'],
   ['attEvery', 'Юнистрат крепим каждые, м'], ['attRod', 'Шпилька крепления юнистрата, м'], ['attNut', 'Гаек на крепление'], ['attWasher', 'Шайб на крепление'],
   ['strutBar', 'Палка юнистрата, м'], ['tAnchor', 'Т-консоль: анкеров'], ['cAngle', '«Г»: уголков'], ['cNut', '«Г»: винтов с кубиком'],
-  ['cStrut', '«Г»: юнистрата на опору, м'], ['cAnchor', '«Г»: анкеров']];
+  ['cStrut', '«Г»: юнистрата на опору, м'], ['cAnchor', '«Г»: анкеров'], ['jointNut', 'Стык юнистрата: винтов с кубиком']];
 const $ = id => document.getElementById(id), KEY = 'pipe-calc-v1', U = 56, NS = 'http://www.w3.org/2000/svg';
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -20,12 +21,21 @@ const btn = (text, fn, cls = '') => { const b = el('button', cls, text); b.type 
 // ---------- состояние ----------
 const newProject = (name, like) => ({ id: uid(), name, system: like?.system || 'PE', nodes: {}, segs: [], ends: {}, manual: [], bought: null,
   settings: { dt: 20, smallReserve: 10, stick: like?.settings.stick ?? null, hang: clone(like?.settings.hang || HANG) } });
-let app, undoStack = [], lastD = 50, lastHang = 'A', separate = false, view = { x: 0, y: 0, k: 1 }, selected = null;
+let app, undoStack = [], lastD = 50, lastHang = 'A', separate = false, strutMode = false, view = { x: 0, y: 0, k: 1 }, selected = null;
 
+// старые сохранения: новые поля подвеса
+function upgrade(p) {
+  const h = p.settings.hang;
+  for (const k in HANG) if (h[k] === undefined) { h[k] = clone(HANG[k]); if (HANG.assumed.includes(k) && !h.assumed.includes(k)) h.assumed.push(k); }
+  return p;
+}
+const validStrut = z => z && [z.from, z.to].every(Number.isFinite) && z.from >= 0 && z.to > z.from && Array.isArray(z.supports)
+  && z.supports.every(u => Number.isFinite(u.at) && SUP_NAME[u.type]);
 function validProject(p) {
   if (!p || typeof p !== 'object' || !Array.isArray(p.segs) || !p.nodes || !SYS[p.system]) return false;
   return Object.values(p.nodes).every(n => [n.x, n.y, n.z].every(Number.isFinite))
-    && p.segs.every(s => p.nodes[s.a] && p.nodes[s.b] && SYS[p.system].diameters.includes(s.d) && (s.len === null || s.len > 0));
+    && p.segs.every(s => p.nodes[s.a] && p.nodes[s.b] && SYS[p.system].diameters.includes(s.d) && (s.len === null || s.len > 0)
+      && (!s.hang || HANG_NAME[s.hang]) && (!s.struts || Array.isArray(s.struts) && s.struts.every(validStrut)));
 }
 function load() {
   try { app = JSON.parse(localStorage.getItem(KEY)); } catch { app = null; }
@@ -34,6 +44,7 @@ function load() {
     if (broken) localStorage.setItem(KEY + '-broken', broken); // не теряем чужие данные молча
     const p = newProject('Объект 1'); app = { projects: [p], current: p.id };
   }
+  app.projects.forEach(upgrade);
 }
 const cur = () => app.projects.find(p => p.id === app.current) || app.projects[0];
 function save() { try { localStorage.setItem(KEY, JSON.stringify(app)); } catch { toast('Не удалось сохранить! Сделай «Сохранить в файл»'); } }
@@ -88,11 +99,11 @@ function hit(w) {
 }
 // делит участок, возвращает новый узел и задачу «спросить расстояние»
 function split(p, segId, t) {
-  const s = p.segs.find(q => q.id === segId), id = uid(), total = s.len;
+  const s = p.segs.find(q => q.id === segId), id = uid(), total = s.len, struts = s.struts || [];
   p.nodes[id] = mix(p.nodes[s.a], p.nodes[s.b], t);
-  const rest = { ...s, id: uid(), a: id, len: null };
+  const rest = { ...s, id: uid(), a: id, len: null, struts: [] };
   s.b = id; s.len = null; p.segs.push(rest);
-  return { node: id, ask: total ? { type: 'split', first: s.id, rest: rest.id, total, from: s.a } : null };
+  return { node: id, ask: total ? { type: 'split', first: s.id, rest: rest.id, total, from: s.a, struts } : null };
 }
 function commitLine(start, ax) {
   const p = cur(), asks = []; remember();
@@ -148,6 +159,7 @@ function runAsks(list) {
   if (!next) { closeSheet(); render(); return; }
   if (next.type === 'split') askSplit(next, () => runAsks(list)); else editSeg(next.id, next.fresh, () => runAsks(list));
 }
+const shiftStrut = (z, v) => ({ ...z, from: z.from - v, to: z.to - v, supports: z.supports.map(u => ({ ...u, at: u.at - v })) });
 function askSplit(q, done) {
   const p = cur(); selected = { node: q.from }; render();
   const i = input(''), err = el('p', 'err');
@@ -155,6 +167,13 @@ function askSplit(q, done) {
     const v = num(i.value);
     if (!(v > 0 && v < q.total)) { err.textContent = `Нужно число больше 0 и меньше ${fmt(q.total)}`; return; }
     p.segs.find(s => s.id === q.first).len = v; p.segs.find(s => s.id === q.rest).len = Math.round((q.total - v) * 1000) / 1000;
+    const A = [], B = []; // юнистрат режется вместе с трубой
+    for (const z of q.struts) {
+      if (z.to <= v) A.push(z);
+      else if (z.from >= v) B.push(shiftStrut(z, v));
+      else { A.push({ ...z, to: v, supports: z.supports.filter(u => u.at <= v) }); B.push(shiftStrut({ ...z, id: uid(), from: v, supports: z.supports.filter(u => u.at > v) }, v)); }
+    }
+    p.segs.find(s => s.id === q.first).struts = A; p.segs.find(s => s.id === q.rest).struts = B;
     changed(); done();
   };
   i.onkeydown = e => { if (e.key === 'Enter') ok(); };
@@ -165,17 +184,103 @@ function editSeg(id, fresh, done = closeAndRender) {
   const p = cur(), s = p.segs.find(q => q.id === id); if (!s) return done();
   selected = { seg: id }; render();
   const D = SYS[p.system], len = input(s.len ? fmt(s.len) : ''), err = el('p', 'err');
-  const dia = select(Object.fromEntries(D.diameters.map(d => [d, 'Ø ' + d])), s.d), hang = select(HANG_NAME, s.hang || 'A');
+  const dia = select(Object.fromEntries(D.diameters.map(d => [d, 'Ø ' + d])), s.d), hang = select(HANG_NAME, s.hang || 'A'), drop = input(s.drop ? fmt(s.drop) : '');
+  drop.placeholder = `${fmt(p.settings.hang.rodLen)} (обычная)`;
   const ok = () => {
     const v = num(len.value);
     if (len.value.trim() && !(v > 0)) { err.textContent = 'Длина: число в метрах, например 3,5'; return; }
     if (!fresh) remember();
-    s.len = v > 0 ? v : null; s.d = lastD = +dia.value; s.hang = lastHang = hang.value;
+    s.len = v > 0 ? v : null; s.d = lastD = +dia.value; s.hang = hang.value; if (s.hang !== 'M') lastHang = s.hang; s.drop = num(drop.value) > 0 ? num(drop.value) : null;
     changed(); done();
   };
   len.onkeydown = e => { if (e.key === 'Enter') ok(); };
   const del = btn(fresh ? 'Отменить линию' : 'Удалить', fresh ? undo : () => { remember(); p.segs = p.segs.filter(q => q.id !== id); cleanup(p); closeSheet(); changed(); }, 'danger');
-  sheet(fresh ? 'Новая труба' : 'Труба', row(field('Длина, м', len), field('Диаметр', dia)), field('Подвес', hang), err, row(btn('Готово', ok, 'main'), del));
+  sheet(fresh ? 'Новая труба' : 'Труба', row(field('Длина, м', len), field('Диаметр', dia)), field('Подвес', hang), field('Опуск: длина шпильки от юнистрата до трубы, м', drop), err, row(btn('Готово', ok, 'main'), del),
+    ...(fresh ? [] : [btn('Юнистрат и опоры на этой трубе', () => { ok(); if (p.segs.some(q => q.id === id) && !err.textContent) editHang(id); }, 'wide')]));
+}
+const r2 = v => Math.round(v * 100) / 100;
+function evenSupports(from, to, every, type) {
+  const n = Math.ceil((to - from) / every - 1e-6); return Array.from({ length: n + 1 }, (_, i) => ({ at: r2(from + (to - from) * i / n), type, rod: null }));
+}
+// авто-подвес -> такие же куски, но их можно править
+function toManual(p, s) {
+  if (s.hang === 'M') return;
+  const type = { A: 'A', B: 'B', C: 'C' }[s.hang || 'A'];
+  s.struts = type ? [{ id: uid(), from: 0, to: s.len, joined: true, drop: s.drop || null, supports: evenSupports(0, s.len, p.settings.hang.attEvery, type) }] : [];
+  s.hang = 'M';
+}
+function editHang(id) {
+  const p = cur(), s = p.segs.find(q => q.id === id); if (!s) return closeAndRender();
+  selected = { seg: id }; render();
+  if (!(s.len > 0)) return editSeg(id);
+  const kids = [];
+  if (s.hang !== 'M') {
+    kids.push(el('p', '', `Сейчас: ${HANG_NAME[s.hang || 'A']}.`),
+      btn('Править расстановку самому', () => { remember(); toManual(p, s); changed(); editHang(id); }, 'main wide'),
+      btn('Очистить и поставить с нуля', () => { remember(); s.hang = 'M'; s.struts = []; changed(); editHang(id); }, 'wide'));
+  } else {
+    for (const z of s.struts || []) kids.push(btn(`▬ Юнистрат ${fmt(z.from)}–${fmt(z.to)} м · опор: ${z.supports.length}`, () => editStrut(id, z.id), 'wide'));
+    if (!s.struts?.length) kids.push(el('p', '', 'Юнистрата пока нет. Проведи линию вдоль трубы или добавь кнопкой.'));
+    kids.push(btn('+ Добавить юнистрат', () => {
+      const free = gaps(s)[0]; if (!free) return toast('Труба уже вся на юнистрате');
+      remember(); editStrut(id, addStrut(p, s, free[0], free[1]));
+    }, 'main wide'), btn('Вернуть автоматический подвес', () => { remember(); s.hang = 'A'; s.struts = []; changed(); editHang(id); }, 'wide'));
+  }
+  sheet(`Подвес: труба ${fmt(s.len)} м`, ...kids, btn('Готово', closeAndRender, 'wide'));
+}
+function gaps(s) {
+  const out = []; let end = 0;
+  for (const z of [...(s.struts || [])].sort((a, b) => a.from - b.from)) { if (z.from - end > 0.01) out.push([end, z.from]); end = Math.max(end, z.to); }
+  if (s.len - end > 0.01) out.push([end, s.len]); return out;
+}
+function addStrut(p, s, from, to) {
+  const z = { id: uid(), from: r2(from), to: r2(to), joined: true, drop: s.drop || null, supports: evenSupports(r2(from), r2(to), p.settings.hang.attEvery, 'A') };
+  (s.struts ||= []).push(z); changed(); return z.id;
+}
+function editStrut(id, zid) {
+  const p = cur(), s = p.segs.find(q => q.id === id), z = s?.struts?.find(q => q.id === zid); if (!z) return editHang(id);
+  selected = { seg: id, strut: zid }; render();
+  const bar = p.settings.hang.strutBar, from = input(fmt(z.from)), to = input(fmt(z.to)), drop = input(z.drop ? fmt(z.drop) : ''), err = el('p', 'err'), cutsTxt = el('p', 'mute');
+  drop.placeholder = `${fmt(p.settings.hang.rodLen)} (обычная)`;
+  const L = z.to - z.from, parts = []; for (let r = L; r > 1e-6; r -= bar) parts.push(fmt(Math.min(r, bar)));
+  const joints = parts.length - 1; cutsTxt.textContent = `Длина ${fmt(L)} м` + (joints ? `: куски ${parts.join(' + ')} м, стыков ${joints}` : '');
+  const apply = () => {
+    const a = num(from.value), b = num(to.value);
+    if (!(a >= 0 && b > a && b <= s.len + 1e-6)) return err.textContent = `От и до: внутри трубы, от 0 до ${fmt(s.len)} м`;
+    if (s.struts.some(q => q !== z && a < q.to - 0.005 && b > q.from + 0.005)) return err.textContent = 'Здесь уже лежит другой юнистрат';
+    const dv = drop.value.trim() ? num(drop.value) : null; if (dv !== null && !(dv > 0)) return err.textContent = 'Опуск: число в метрах';
+    const lost = z.supports.filter(u => u.at < a || u.at > b).length;
+    if (a !== z.from || b !== z.to || dv !== z.drop) {
+      remember(); z.from = a; z.to = b; z.drop = dv; z.supports = z.supports.filter(u => u.at >= a && u.at <= b); changed();
+      if (lost) toast(`Опор за краем убрано: ${lost}`);
+      editStrut(id, zid);
+    }
+  };
+  from.onchange = to.onchange = drop.onchange = apply;
+  const join = el('input'); join.type = 'checkbox'; join.checked = z.joined; join.onchange = () => { remember(); z.joined = join.checked; changed(); };
+  const joinL = el('label', 'check'); joinL.append(join, 'Скрепить стыки соединителями');
+  const sups = [...z.supports].sort((a, b) => a.at - b.at).map(u => {
+    const at = input(fmt(u.at)), type = select(SUP_NAME, u.type), rod = input(u.rod ? fmt(u.rod) : ''); rod.placeholder = fmt(p.settings.hang.attRod);
+    at.setAttribute('aria-label', 'Место опоры, м'); type.setAttribute('aria-label', 'Тип опоры'); rod.setAttribute('aria-label', 'Шпилька опоры, м');
+    at.onchange = () => { const v = num(at.value); if (!(v >= z.from && v <= z.to)) { at.value = fmt(u.at); return toast(`Опора должна быть на юнистрате: ${fmt(z.from)}–${fmt(z.to)} м`); } remember(); u.at = v; changed(); editStrut(id, zid); };
+    type.onchange = () => { remember(); u.type = type.value; changed(); };
+    rod.onchange = () => { remember(); u.rod = num(rod.value) > 0 ? num(rod.value) : null; changed(); };
+    const x = btn('✕', () => { remember(); z.supports = z.supports.filter(q => q !== u); changed(); editStrut(id, zid); }, 'danger'); x.setAttribute('aria-label', 'Убрать опору');
+    const line = el('div', 'sup'); line.append(at, type, rod, x); return line;
+  });
+  const every = input(fmt(p.settings.hang.attEvery)), all = select(SUP_NAME, z.supports[0]?.type || 'A');
+  const head = el('div', 'sup mute'); head.append(el('span', '', 'Место, м'), el('span', '', 'Опора'), el('span', '', 'Шпилька, м'), el('span'));
+  sheet('Юнистрат', row(field('От, м', from), field('До, м', to), field('Опуск до трубы, м', drop)), err, cutsTxt, ...(joints ? [joinL] : []),
+    el('h3', '', `Опоры: ${z.supports.length}`), ...(sups.length ? [head, ...sups] : []),
+    btn('+ Добавить опору', () => {
+      const pts = [z.from, ...z.supports.map(u => u.at).sort((a, b) => a - b), z.to]; let best = z.from, g = -1;
+      if (!z.supports.some(u => u.at === z.from)) best = z.from; else if (!z.supports.some(u => u.at === z.to)) best = z.to;
+      else pts.slice(1).forEach((v, i) => { if (v - pts[i] > g) { g = v - pts[i]; best = r2((v + pts[i]) / 2); } });
+      remember(); z.supports.push({ at: best, type: all.value, rod: null }); changed(); editStrut(id, zid);
+    }, 'wide'),
+    row(field('Расставить каждые, м', every), field('Тип', all), btn('Расставить', () => { const v = num(every.value); if (!(v >= 0.1)) return toast('Шаг: не меньше 0,1 м'); remember(); z.supports = evenSupports(z.from, z.to, v, all.value); changed(); editStrut(id, zid); })),
+    row(btn('Готово', closeAndRender, 'main'), btn('Удалить юнистрат', () => { remember(); s.struts = s.struts.filter(q => q !== z); changed(); editHang(id); }, 'danger')));
+  if (document.activeElement && $('sheet').contains(document.activeElement)) document.activeElement.blur();
 }
 function closeAndRender() { closeSheet(); render(); }
 function editNode(id) {
@@ -190,6 +295,34 @@ function editNode(id) {
 const svg = $('svg'), world = $('world');
 const S = (tag, attrs, parent = world) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.append(e); return e; };
 let preview = null;
+// юнистрат, шпильки и опоры одного участка. Расстановка условная: масштаб рисунка не точный
+function hangLayout(p, s) {
+  const h = p.settings.hang;
+  if (!(s.len > 0)) return [];
+  if (s.hang === 'M') return (s.struts || []).map(z => ({ ...z, manual: true }));
+  const m = s.hang || 'A'; if (m === 'none') return [];
+  return [{ id: null, from: 0, to: s.len, joined: true, drop: s.drop || null, shared: m === 'shared', supports: m === 'shared' ? [] : evenSupports(0, s.len, h.attEvery, m) }];
+}
+function drawHang(p, s) {
+  const a = iso(p.nodes[s.a]), b = iso(p.nodes[s.b]), vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6, L = Math.hypot(b.x - a.x, b.y - a.y);
+  const D = SYS[p.system], h = p.settings.hang, rows = D.spacing ? Object.keys(D.spacing).map(Number).sort((x, y) => x - y) : [];
+  const step = (h.steps[s.d] || (D.spacing ? D.spacing[rows.find(r => r >= p.settings.dt) ?? rows.at(-1)][D.diameters.indexOf(s.d)] : D.knownStep[s.d] || D.defaultStep)) / 100;
+  for (const z of hangLayout(p, s)) {
+    const off = 16 + Math.min(40, (z.drop || h.rodLen) * 24), ox = vert ? off : 0, oy = vert ? 0 : -off;
+    const at = (m, k = 1) => { const t = Math.max(0, Math.min(1, m / s.len)); return { x: a.x + (b.x - a.x) * t + ox * k, y: a.y + (b.y - a.y) * t + oy * k }; };
+    const g = S('g', { class: 'hang' + (z.manual ? '' : ' auto') + (z.shared ? ' shared' : '') + (selected?.strut && selected.strut === z.id ? ' zsel' : '') });
+    const n = Math.min(Math.ceil((z.to - z.from) / step - 1e-6), Math.max(1, Math.floor(L * (z.to - z.from) / s.len / 9)));
+    for (let i = 0; i <= n; i++) { const m = z.from + (z.to - z.from) * i / n, u = at(m), v = at(m, 0); S('line', { x1: u.x, y1: u.y, x2: v.x, y2: v.y, class: 'rod' }, g); }
+    const u = at(z.from), v = at(z.to); S('line', { x1: u.x, y1: u.y, x2: v.x, y2: v.y, class: 'strut' }, g);
+    if (z.joined && !z.shared) for (let m = z.from + h.strutBar; m < z.to - 1e-6; m += h.strutBar) { const j = at(m); S('rect', { x: j.x - 5, y: j.y - 5, width: 10, height: 10, transform: `rotate(45 ${j.x} ${j.y})`, class: 'joint' }, g); }
+    for (const q of z.supports) {
+      const c = at(q.at), d = vert ? [1, 0] : [0, -1], e = [d[1], -d[0]], P = (k, w) => `${c.x + d[0] * k + e[0] * w} ${c.y + d[1] * k + e[1] * w}`;
+      const path = { A: `M${P(0, 0)}L${P(14, 0)}M${P(14, -6)}L${P(14, 6)}`, B: `M${P(0, 0)}L${P(16, 0)}M${P(16, -9)}L${P(16, 9)}M${P(20, -9)}L${P(20, 9)}`, C: `M${P(0, 0)}L${P(17, 0)}L${P(17, 13)}Z` }[q.type];
+      S('path', { d: path, class: 'sup' + q.type }, g);
+    }
+    if (z.drop) { const c = at(z.to, 0.5), t = S('text', { x: c.x + 6, y: c.y + 4, class: 'lbl drop' }, g); t.textContent = `↕ ${fmt(z.drop)} м`; }
+  }
+}
 function drawScene() {
   const p = cur(); world.replaceChildren();
   world.setAttribute('transform', `translate(${view.x} ${view.y}) scale(${view.k})`);
@@ -198,6 +331,7 @@ function drawScene() {
     const a = iso(p.nodes[s.a]), b = iso(p.nodes[s.b]), no = !(s.len > 0);
     S('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'pipe' + (no ? ' nolen' : '') + (selected?.seg === s.id ? ' sel' : ''), 'stroke-width': Math.min(14, 4 + s.d / 25) });
   }
+  for (const s of p.segs) drawHang(p, s);
   const deg = {}; for (const s of p.segs) for (const n of [s.a, s.b]) deg[n] = (deg[n] || 0) + 1;
   for (const [id, n] of Object.entries(p.nodes)) {
     const c = iso(n), open = deg[id] === 1 && !p.ends[id];
@@ -210,7 +344,7 @@ function drawScene() {
     const text = `${s.len > 0 ? fmt(s.len) + ' м' : '? м'}${s.d === main ? '' : ' Ø' + s.d}`, w = text.length * 9 + 6, h = 20;
     const vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6;
     let best = null;
-    for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) for (const side of [1, -1]) {
+    for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) for (const side of [-1, 1]) {
       const m = iso(mix(p.nodes[s.a], p.nodes[s.b], t)), cx = vert ? m.x + side * (12 + w / 2) : m.x + side * 8, cy = vert ? m.y : m.y - side * 20;
       const b = { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy };
       const bad = boxes.reduce((sum, o) => sum + Math.max(0, Math.min(b.x + w, o.x + o.w) - Math.max(b.x, o.x)) * Math.max(0, Math.min(b.y + h, o.y + o.h) - Math.max(b.y, o.y)), 0);
@@ -219,8 +353,41 @@ function drawScene() {
     boxes.push(best);
     S('text', { x: best.cx, y: best.cy + 5, class: 'lbl' + (s.len > 0 ? '' : ' red'), 'text-anchor': 'middle' }).textContent = text;
   }
-  if (preview) { S('line', { x1: preview.a.x, y1: preview.a.y, x2: preview.b.x, y2: preview.b.y, class: 'prev' }); }
+  if (preview) { S('line', { x1: preview.a.x, y1: preview.a.y, x2: preview.b.x, y2: preview.b.y, class: 'prev' + (preview.strut ? ' pstrut' : '') }); }
+  $('hangKey').hidden = !p.segs.some(s => hangLayout(p, s).length);
   $('hint').hidden = p.segs.length > 0 || !!preview;
+}
+// место вдоль участка: 0..1
+function along(segId, w) {
+  const p = cur(), s = p.segs.find(q => q.id === segId), a = iso(p.nodes[s.a]), b = iso(p.nodes[s.b]);
+  return Math.max(0, Math.min(1, ((w.x - a.x) * (b.x - a.x) + (w.y - a.y) * (b.y - a.y)) / ((b.x - a.x) ** 2 + (b.y - a.y) ** 2)));
+}
+const snapM = (m, len) => m < len * 0.06 ? 0 : m > len * 0.94 ? len : r2(Math.round(m * 2) / 2); // по 0,5 м, у краёв прилипает
+function hitPipe(w) { // труба или её юнистрат рядом
+  const p = cur(); let best = null;
+  for (const s of p.segs) {
+    const vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6, a = iso(p.nodes[s.a]), b = iso(p.nodes[s.b]);
+    for (const off of [0, ...hangLayout(p, s).map(z => 16 + Math.min(40, (z.drop || p.settings.hang.rodLen) * 24))]) {
+      const q = { x: w.x - (vert ? off : 0), y: w.y + (vert ? 0 : off) }, t = along(s.id, q), d = Math.hypot(a.x + (b.x - a.x) * t - q.x, a.y + (b.y - a.y) * t - q.y);
+      if (d < 24 / view.k && (!best || d < best.d)) best = { seg: s.id, d };
+    }
+  }
+  return best;
+}
+function tapHang(g) {
+  const s = cur().segs.find(q => q.id === g.seg), m = g.from * s.len, z = s.hang === 'M' && s.struts?.find(q => m >= q.from && m <= q.to);
+  z ? editStrut(s.id, z.id) : editHang(s.id);
+}
+function commitStrut(g) {
+  const p = cur(), s = p.segs.find(q => q.id === g.seg);
+  if (!(s.len > 0)) { editSeg(s.id); return toast('Сначала впиши длину трубы'); }
+  const [from, to] = [snapM(g.from * s.len, s.len), snapM((g.to ?? g.from) * s.len, s.len)].sort((a, b) => a - b);
+  if (to - from < 0.05) { drawScene(); return toast('Слишком короткий кусок. Проведи длиннее'); }
+  const auto = s.hang !== 'M';
+  if (!auto && s.struts?.some(z => from < z.to - 0.005 && to > z.from + 0.005)) { drawScene(); return toast('Здесь уже лежит юнистрат. Нажми на него, чтобы изменить'); }
+  remember(); if (auto) { s.hang = 'M'; s.struts = []; }
+  editStrut(s.id, addStrut(p, s, from, to));
+  if (auto) toast('Автоматический подвес на этой трубе выключен: теперь ставишь сам');
 }
 const pointers = new Map(); let drag = null, pinch = null;
 svg.addEventListener('pointerdown', e => {
@@ -229,6 +396,10 @@ svg.addEventListener('pointerdown', e => {
   if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: view.k }; drag = null; preview = null; return; }
   if (pointers.size > 2) return;
   const w = toWorld(e), h = hit(w), p = cur();
+  if (strutMode) {
+    const z = h?.seg ? { seg: h.seg } : hitPipe(w);
+    drag = { sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, strut: z && { seg: z.seg, from: along(z.seg, w) }, moved: false }; return;
+  }
   let start = h;
   if (!h && (separate || !p.segs.length)) start = { point: unIso(w) };
   drag = { sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, start: separate && h ? null : start, hit: h, moved: false };
@@ -241,6 +412,10 @@ svg.addEventListener('pointermove', e => {
   const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
   if (Math.hypot(dx, dy) > 12) drag.moved = true;
   if (!drag.moved) return;
+  if (drag.strut) {
+    const s = cur().segs.find(q => q.id === drag.strut.seg), q = cur().nodes, t = drag.strut.to = along(s.id, toWorld(e)), a = iso(q[s.a]), b = iso(q[s.b]), P = k => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+    preview = { a: P(drag.strut.from), b: P(t), strut: true }; $('dir').textContent = s.len > 0 ? `Юнистрат ${fmt(Math.abs(snapM(t * s.len, s.len) - snapM(drag.strut.from * s.len, s.len)))} м` : 'Сначала впиши длину трубы'; $('dir').hidden = false; drawScene(); return;
+  }
   if (!drag.start) { view.x = drag.vx + dx; view.y = drag.vy + dy; drawScene(); return; }
   const p = cur(), st = drag.start;
   const A = st.node ? p.nodes[st.node] : st.seg ? (s => mix(p.nodes[s.a], p.nodes[s.b], st.t))(p.segs.find(s => s.id === st.seg)) : st.point;
@@ -253,6 +428,7 @@ function up(e, cancel) {
   pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null;
   const g = drag; drag = null; preview = null; $('dir').hidden = true;
   if (!g || cancel) return drawScene();
+  if (g.strut) { if (!g.moved) { drawScene(); return tapHang(g.strut); } return commitStrut(g.strut); }
   if (g.moved && g.start && g.ax) { closeSheet(); return commitLine(g.start, g.ax); }
   if (!g.moved && g.hit) return g.hit.node ? editNode(g.hit.node) : editSeg(g.hit.seg);
   if (!g.moved) closeSheet();
@@ -278,7 +454,7 @@ const qty = i => `${fmt(i.qty)} ${i.unit}`;
 function render() {
   const p = cur(); drawScene();
   const sel = $('proj'); sel.replaceChildren(...app.projects.map(q => new Option(q.name, q.id))); sel.value = p.id;
-  $('separate').setAttribute('aria-pressed', separate);
+  $('separate').setAttribute('aria-pressed', separate); $('strutBtn').setAttribute('aria-pressed', strutMode);
   const r = calc(p, SYS[p.system]), box = $('list'); box.replaceChildren();
   $('listBtn').textContent = `Список (${r.items.length})`;
   box.append(el('h2', '', p.name), el('p', 'mute', `${SYS_NAME[p.system]}${p.segs.length ? ' · Ø ' + [...new Set(p.segs.map(q => q.d))].join(', ') : ''} · ${new Date().toLocaleDateString('ru')}`));
@@ -288,7 +464,7 @@ function render() {
   const links = [...r.warnings.filter(w => w.kind === 'len'), ...warn];
   if (ends) links.push({ text: `Не указано, что на концах трубы: ${ends}. Нажми на оранжевую точку`, node: r.warnings.find(w => w.kind === 'end').node });
   for (const w of links) {
-    const go = w.node || w.seg ? () => { document.body.classList.remove('showlist'); w.seg ? editSeg(w.seg) : (selected = { node: w.node }, drawScene(), editNode(w.node)); } : null;
+    const go = w.node || w.seg ? () => { document.body.classList.remove('showlist'); w.kind === 'hang' ? editHang(w.seg) : w.seg ? editSeg(w.seg) : (selected = { node: w.node }, drawScene(), editNode(w.node)); } : null;
     const b = btn('⚠ ' + w.text, go, 'warn noprint-btn'); b.disabled = !go; box.append(b);
   }
   if (p.bought) {
@@ -300,7 +476,7 @@ function render() {
     box.append(el('h3', '', title));
     for (const i of items) {
       const d = el('div', 'item' + (i.assumed ? ' yellow' : '')), l = el('div'), he = el('div', 'mute', i.he); he.dir = 'rtl';
-      l.append(el('b', '', i.name)); if (i.sku) l.append(el('span', 'sku', i.sku)); if (i.he) l.append(he);
+      l.append(el('b', '', i.name)); if (i.sku) l.append(el('span', 'sku', i.sku)); if (i.he) l.append(he); if (i.note) l.append(el('div', 'mute', i.note));
       d.append(l, el('div', 'qty', qty(i))); box.append(d);
     }
   };
@@ -325,7 +501,7 @@ function render() {
 function copyList(r) {
   const p = cur(), out = [`*${p.name}*`];
   if (r.incomplete) out.push('⚠ СПИСОК НЕПОЛНЫЙ');
-  const put = (t, items) => { if (items.length) out.push('', `*${t}*`, ...items.map(i => `${i.name}${i.he ? ' / ' + i.he : ''}: ${qty(i)}${i.sku ? ` (${i.sku})` : ''}${i.assumed ? ' (примерно)' : ''}`)); };
+  const put = (t, items) => { if (items.length) out.push('', `*${t}*`, ...items.map(i => `${i.name}${i.he ? ' / ' + i.he : ''}: ${qty(i)}${i.sku ? ` (${i.sku})` : ''}${i.assumed ? ' (примерно)' : ''}${i.note ? ` [${i.note}]` : ''}`)); };
   if (tab === 'need' && p.bought) put('Довезти', diff(r.items, p.bought).need);
   else for (const g of ['Трубы', 'Фитинги', 'Крепёж', 'Добавлено вручную']) put(g, r.items.filter(i => i.group === g));
   const notes = r.warnings.filter(w => !['end', 'len'].includes(w.kind)); if (notes.length) out.push('', ...notes.map(w => '⚠ ' + w.text));
@@ -380,14 +556,17 @@ $('file').onchange = async e => {
     const base = newProject(String(p.name || 'Объект'), null);
     const q = { ...base, system: p.system, nodes: p.nodes, segs: p.segs, ends: p.ends || {}, manual: Array.isArray(p.manual) ? p.manual : [], bought: Array.isArray(p.bought) ? p.bought : null,
       settings: { ...base.settings, ...p.settings, hang: { ...base.settings.hang, ...p.settings?.hang } } };
-    calc(q, SYS[q.system]); app.projects.push(q); app.current = q.id; undoStack = []; $('dlg').close(); changed(); fit();
+    upgrade(q); calc(q, SYS[q.system]); app.projects.push(q); app.current = q.id; undoStack = []; $('dlg').close(); changed(); fit();
   } catch { toast('Это не файл объекта'); }
 };
 
 // ---------- запуск ----------
 $('proj').onchange = e => { app.current = e.target.value; undoStack = []; tab = 'all'; closeSheet(); changed(); fit(); };
 $('undo').onclick = undo; $('fit').onclick = fit; $('in').onclick = () => zoom(1.25); $('out').onclick = () => zoom(0.8); $('set').onclick = settings;
-$('separate').onclick = () => { separate = !separate; render(); if (separate) toast('Нарисуй новую линию на пустом месте'); };
+const showHang = on => { document.body.classList.toggle('nohang', !on); $('hangKey').setAttribute('aria-pressed', on); $('hangTog').textContent = on ? 'Скрыть подвес' : 'Показать подвес'; };
+$('hangKey').onclick = () => showHang(document.body.classList.contains('nohang'));
+$('strutBtn').onclick = () => { strutMode = !strutMode; separate = false; if (strutMode) showHang(true); closeSheet(); render(); if (strutMode) toast('Проведи вдоль трубы: ляжет юнистрат. Нажми на него, чтобы менять опоры'); };
+$('separate').onclick = () => { separate = !separate; strutMode = false; render(); if (separate) toast('Нарисуй новую линию на пустом месте'); };
 $('listBtn').onclick = () => document.body.classList.add('showlist'); $('back').onclick = () => { document.body.classList.remove('showlist'); drawScene(); };
 addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !/INPUT|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); undo(); } });
 addEventListener('resize', drawScene);
