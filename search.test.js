@@ -1,0 +1,13 @@
+const test=require('node:test'),assert=require('node:assert');require('./parts.js');
+const S=require('./search.js'),A=S.prepare(globalThis.PARTS),f=(q,o)=>S.find(A,q,o);
+test('тройник 63x32',()=>{const r=f('тройник 63x32');assert.ok(r.length);assert.ok(r.slice(0,10).every(p=>/^(tee|cross)/.test(p.type)&&p.d1===63&&p.ds.includes(32)))});
+test('порядок слов и х русская',()=>assert.deepEqual(f('63х32 тройники').map(p=>p.sku),f('тройник 63x32').map(p=>p.sku)));
+test('колено = угол',()=>{const r=f('колено 63');assert.ok(r.some(p=>p.sku==='6002060630'))});
+test('иврит',()=>assert.ok(f('ברך 63').some(p=>p.sku==='6002060630')));
+test('מק"ט целиком первый',()=>assert.equal(f('6002060630')[0].sku,'6002060630'));
+test('мак"т строчными и со скобками',()=>assert.ok(f('0714f60320100a').length===1));
+test('муфта 63 EF Plasson',()=>{const r=f('муфта 63 ef',{brand:'Plasson'});assert.ok(r.length&&r.every(p=>p.system==='EF'))});
+test('каждый мак"т из расчёта есть в базе',()=>{const D=require('./data.js'),all=new Set(A.map(p=>p.sku));for(const t of['pipe','elbow90','elbow45','tee','teeRed','coupling','reducer','saddle','cap'])for(const s of Object.values(D[t]))assert.ok(all.has(s),t+' '+s)});
+test('размеры данных расчёта сходятся с базой',()=>{const D=require('./data.js'),by=new Map(A.map(p=>[p.sku,p]));for(const t of['pipe','elbow90','tee','teeRed','coupling','reducer','saddle','cap'])for(const[k,s]of Object.entries(D[t]))assert.deepEqual(k.split('x').map(Number).every((n,i)=>by.get(s).ds[i]===n||t==='teeRed'&&by.get(s).ds.includes(n)),true,t+k)});
+test('аналоги',()=>assert.ok(S.same(A,A.find(p=>p.sku==='6002060630')).some(p=>p.brand==='Plasson')));
+test('простой тройник первым',()=>assert.equal(f('тройник 63')[0].type,'tee'));

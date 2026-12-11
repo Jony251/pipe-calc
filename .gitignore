@@ -1,0 +1,8 @@
+# База деталей и цены из каталогов поставщиков: только локально, репозиторий публичный
+parts.js
+db/*.jsonl
+db/*.json
+db/*.db
+db/BUILD_REPORT.txt
+*.pdf
+__pycache__/

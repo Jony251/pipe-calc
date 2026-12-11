@@ -1,0 +1,39 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>База труб и фитингов</title>
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--ink:#17231d;--mute:#5c6b63;--line:#d5ddd8;--acc:#0b7a46;--warn:#8a5200;--warnbg:#fff3dc}
+@media(prefers-color-scheme:dark){:root{--bg:#121815;--card:#1b2420;--ink:#e8f0eb;--mute:#9db0a5;--line:#33413a;--acc:#4fd191;--warn:#ffc868;--warnbg:#3a2d12}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,Segoe UI,Arial,sans-serif}
+header{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);padding:12px;z-index:2}
+.in{max-width:900px;margin:auto}h1{font-size:18px;margin:0 0 8px}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px}
+#q{width:100%;font-size:18px}.f{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}.f select{flex:1 1 150px;min-width:0}
+main{max-width:900px;margin:auto;padding:12px}#n{color:var(--mute);margin:0 0 8px}
+.c{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:8px;display:grid;grid-template-columns:1fr auto;gap:2px 12px}
+.t{font-weight:650}.he,.m{color:var(--mute);font-size:14px}.sku{font-family:Consolas,monospace;cursor:pointer;border:0;background:none;color:var(--acc);padding:0;min-height:32px;text-align:left}
+.p{font-weight:700;white-space:nowrap;text-align:right}.w{grid-column:1/-1;background:var(--warnbg);color:var(--warn);border-radius:6px;padding:4px 8px;font-size:14px;margin-top:4px;overflow-wrap:anywhere}
+.s{font-size:14px;padding:4px 10px;min-height:36px;align-self:end}
+</style></head><body><header><div class="in"><h1>База труб и фитингов</h1>
+<input id="q" type="search" autocomplete="off" placeholder="тройник 63x32, ברך 63 или מק&quot;ט" aria-label="Поиск">
+<div class="f"><select id="type" aria-label="Деталь"></select><select id="system" aria-label="Соединение"></select><select id="brand" aria-label="Фирма"></select><select id="material" aria-label="Материал"></select></div></div></header>
+<main><p id="n" aria-live="polite"></p><div id="r"></div><p class="m">Цены из прайса Plasson. Включён ли מע"מ и какая скидка, в прайсе не указано. Цен Huliot в файлах нет.</p></main>
+<script src="parts.js"></script><script src="search.js"></script><script>
+const S=PIPE_SEARCH,A=S.prepare(PARTS),$=i=>document.getElementById(i);let analog=null;
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const FL={sku_alt_mismatch:'код завода не совпадает с מק"ט, уточни резьбу',sku_looks_odd:'מק"ט похож на опечатку',price_on_request:'цена по запросу',until_stock_ends:'до конца остатков',special_order:'под заказ',consult_supplier:'уточни у поставщика',needs_special_tooling:'нужен спецаппарат',not_for_natural_gas:'не для природного газа',price_unit_not_stated:'не указано, цена за метр или за палку',not_for_electrofusion:'не подходит для EF',renamed_in_2026:'в 2026 возможно новый מק"ט',spigot_bw_or_ef_coupler:'варится встык или через EF-муфту',supplied_as_2_parts:'из двух частей'};
+const SKIP=/^(also_on_page|sku_also_on_page|price_vs_2025|price_conflict|dims_|weight_|multi_d|d1_range|no_size|note|component_reference|family_code_no_size|family)/;
+const flags=p=>[...new Set((p.flags||[]).filter(f=>!SKIP.test(f)).map(f=>FL[f.split(':')[0]]||f))];
+function opts(id,all,key,names){const s=$(id);s.add(new Option(all,''));[...new Set(A.map(p=>p[key]))].sort((a,b)=>(names?.[a]||a).localeCompare(names?.[b]||b)).forEach(v=>s.add(new Option(names?.[v]||v,v)))}
+opts('type','Любая деталь','type',S.TYPES);opts('system','Любое соединение','system',S.SYSTEMS);opts('brand','Любая фирма','brand');opts('material','Любой материал','material');
+function draw(){const f={};for(const k of['type','system','brand','material'])f[k]=$(k).value;
+ const L=analog?[analog,...S.same(A,analog).sort((a,b)=>(b.material===analog.material)-(a.material===analog.material))]:S.find(A,$('q').value,f),R=$('r');R.replaceChildren();
+ $('n').textContent=analog?`Такая же деталь в других системах: ${L.length-1}`:L.length?`Найдено: ${L.length}`+(L.length>60?', показаны первые 60. Уточни размер':''):'Ничего не нашлось. Попробуй короче, например «муфта 63»';
+ if(analog){const b=el('button','s','← Назад к поиску');b.onclick=()=>{analog=null;draw()};R.append(b,el('p','w','⚠ Смотри на материал: PE, PP-R и PVC между собой не свариваются.'))}
+ for(const p of L.slice(0,60)){const c=el('div','c');
+  c.append(el('div','t',`${p.name_ru} ${p.size_raw||''}`),el('div','p',p.price_ils!=null?p.price_ils.toLocaleString('ru',{minimumFractionDigits:2})+' ₪':'нет цены'));
+  const h=el('div','he',p.name_he);h.dir='rtl';h.style.textAlign='left';c.append(h,el('div','m',p.price_year||''));
+  const k=el('button','sku',p.sku);k.title='Скопировать';k.onclick=()=>{navigator.clipboard?.writeText(p.sku).then(()=>{k.textContent=p.sku+' ✓ скопировано';setTimeout(()=>k.textContent=p.sku,1500)})};c.append(k);
+  const n=S.same(A,p).length;if(n&&!analog){const b=el('button','s',`Аналоги: ${n}`);b.onclick=()=>{analog=p;draw();scrollTo(0,0)};c.append(b)}else c.append(el('span'));
+  const m=el('div','m',`${p.brand} · ${S.SYSTEMS[p.system]||p.system} · ${p.material}${p.sdr?' · SDR'+p.sdr:''} — ${p.src.join('; ')}`);m.style.gridColumn='1/-1';c.append(m);
+  const w=flags(p);if(w.length)c.append(el('div','w','⚠ '+w.join('; ')));R.append(c)}}
+for(const i of['q','type','system','brand','material'])$(i).addEventListener('input',()=>{analog=null;draw()});const q0=new URLSearchParams(location.search).get('q');if(q0)$('q').value=q0;draw();
+</script></body></html>
