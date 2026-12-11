@@ -208,3 +208,31 @@ test('поперечный без длины и за краем трубы: пр
   assert.equal(runPE(crossP({ len: null })).incomplete, true);
   assert.ok(runPE(crossP({ count: 9 })).warnings.some(w => /за краем/.test(w.text)));
 });
+
+// ---------- рокевим и крепление к стене ----------
+require('./data-taps.js');
+const tapP = (taps, d = 50) => { const p = line(d, 6); p.segs[0].taps = taps; return p; };
+test('рокев 1/2" на трубе 50 с часами и краном', () => {
+  const r = runPE(tapP([{ id: 't', at: 2, sku: '160760050005', use: 'gauge', valve: true }]));
+  const i = r.items.find(i => i.sku === '160760050005'); assert.equal(i.qty, 1); assert.match(i.name, /50.*1\/2"/);
+  assert.ok(r.items.some(i => /Манометр/.test(i.name) && i.qty === 1)); assert.ok(r.items.some(i => /Кран.*1\/2"/.test(i.name)));
+  assert.equal(q(r,'tee:50'), 0); assert.equal(q(r,'coupling:50'), 0); // труба не режется
+});
+test('два одинаковых рокева складываются', () => assert.equal(runPE(tapP([1,2].map(at => ({ id: 't'+at, at, sku: '160760050005', use: 'out' })))).items.find(i => i.sku === '160760050005').qty, 2));
+test('рокев не от этого диаметра: предупреждение, не молчим', () => {
+  const r = runPE(tapP([{ id: 't', at: 2, sku: '160760050005', use: 'out' }], 63));
+  assert.ok(r.warnings.some(w => w.kind === 'tap')); assert.ok(r.items.some(i => /Рокев 63/.test(i.name)));
+});
+test('рокев за концом трубы', () => assert.ok(runPE(tapP([{ id: 't', at: 9, sku: '160760050005', use: 'out' }])).warnings.some(w => /за концом/.test(w.text))));
+test('рокев на трубе без длины всё равно в списке', () => {
+  const p = tapP([{ id: 't', at: 0, sku: '160760050005', use: 'out' }]); p.segs[0].len = null; assert.ok(runPE(p).items.some(i => i.sku === '160760050005'));
+});
+test('опора прямо в стену: 1 анкер, без шпильки крепления', () => {
+  const r = runPE(crossP({ supType: 'D', count: 1 })); assert.equal(q(r,'anchor'), 2); assert.equal(q(r,'nut'), 4); assert.equal(q(r,'console'), 0);
+});
+test('две трубы вверх 3 м, кусочки 0.7 м каждые 0.5 м', () => {
+  const p = P([[0,0,0],[0,0,1],[0,1,0],[0,1,1]], [[0,1,50,3,'M'],[2,3,50,3,'M']]);
+  p.cross = [{ id: 'x', len: 0.7, supType: 'D', supN: 2, supRod: null, count: 7, every: 0.5, hits: [{ seg: 's0', at: 0 }, { seg: 's1', at: 0 }] }];
+  const r = runPE(p); assert.equal(q(r,'clamp:50'), 14); assert.equal(q(r,'anchor'), 14); assert.equal(q(r,'strut'), 3); // 7 x 0.7: 4 из палки = 2 палки + запас
+  assert.ok(!r.warnings.some(w => w.kind === 'hang'));
+});

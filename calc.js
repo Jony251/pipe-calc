@@ -152,6 +152,7 @@
       nuts(n * h.rodNut, n * h.rodWasher, a);
     };
     const support = (type, k, rod, a) => {
+      if (type === 'D') { part('anchor', 'Анкер', "ג'מבו", k, a); return; } // прямо в стену
       rods(k, rod ?? h.attRod, a || (rod == null && bad('attRod')));
       nuts(k * h.attNut, k * h.attWasher, a);
       if (type === 'B') { part('console', 'Т-консоль из юнистрата', 'קונזולה / זרוע', k, a); part('anchor', 'Анкер', "ג'מבו", k * h.tAnchor, a); }
@@ -248,6 +249,20 @@
       const v = t.qty * small;
       add(key, G, t.name, t.he, t.unit === 'м' ? ceil(v * 10) / 10 : ceil(v), { unit: t.unit, assumed: t.assumed,
         ...(key === 'rod' && { note: 'нарезать: ' + [...cuts].sort((a, b) => b[0] - a[0]).map(([c, n]) => `${n} × ${String(c).replace('.', ',')} м`).join(', ') }) });
+    }
+
+    // --- рокевим (седла с резьбой): труба не режется ---
+    const USE = { gauge: ['Манометр (часы)', 'שעון לחץ'], sensor: ['Датчик', 'חיישן'] };
+    for (const s of segs) for (const t of s.taps || []) {
+      const f = (DATA.taps?.[s.d] || []).find(x => x.sku === t.sku), th = f?.thread || '';
+      if (f) add(`tap:${f.sku}`, 'Фитинги', `Рокев (седло) ${s.d} x ${th}, ${f.kind}`, `רוכב ${s.d} x ${th}`, 1, { sku: f.sku });
+      else {
+        add(`tap:${s.d}`, 'Фитинги', `Рокев ${s.d} (выбери какой)`, `רוכב ${s.d}`, 1, { assumed: true });
+        warn('tap', `Рокев на трубе Ø${s.d}: выбери подходящий`, { seg: s.id, tap: t.id });
+      }
+      if (USE[t.use]) add(`${t.use}:${th}`, 'Фитинги', `${USE[t.use][0]} ${th}`.trim(), USE[t.use][1], 1);
+      if (t.valve) add(`tapvalve:${th}`, 'Фитинги', `Кран на рокев ${th}`.trim(), `ברז ${th}`, 1);
+      if (s.len > 0 && t.at > s.len + EPS) warn('tap', `Рокев на трубе Ø${s.d} стоит за концом трубы`, { seg: s.id, tap: t.id });
     }
 
     // --- кольца: сходятся ли размеры ---

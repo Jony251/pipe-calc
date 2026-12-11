@@ -4,7 +4,8 @@ const { calc, diff, HANG } = PIPE_CALC;
 const SYS = { PE: PIPE_DATA_PE, PPR: PIPE_DATA };
 const SYS_NAME = { PE: 'PE + электрофитинги Plasson', PPR: 'PP-R Polyroll (Huliot)' };
 const HANG_NAME = { A: 'Юнистрат к существующей опоре', B: 'Новая опора: Т-консоль', C: 'Новая опора: «Г» с диагональю', shared: 'На соседнем юнистрате (общий)', none: 'Без подвеса', M: 'Юнистрат ставлю сам' };
-const SUP_NAME = { A: 'К существующей опоре', B: 'Т-консоль', C: '«Г» с диагональю' };
+const SUP_NAME = { A: 'К существующей опоре', B: 'Т-консоль', C: '«Г» с диагональю', D: 'Прямо в стену (анкер)' };
+const USE_NAME = { out: 'Просто выход', gauge: 'Часы (манометр)', sensor: 'Датчик' }, USE_MARK = { out: 'В', gauge: 'Ч', sensor: 'Д' };
 const END_NAME = { connect: 'Подключение, ничего не нужно', cap: 'Заглушка', valve: 'Кран', thread: 'Переход на резьбу' };
 const HANG_FIELDS = [['rodLen', 'Шпилька к шелету, длина, м'], ['rodNut', 'Гаек на шпильку'], ['rodWasher', 'Шайб на шпильку'],
   ['attEvery', 'Юнистрат крепим каждые, м'], ['attRod', 'Шпилька крепления юнистрата, м'], ['attNut', 'Гаек на крепление'], ['attWasher', 'Шайб на крепление'],
@@ -39,7 +40,8 @@ function validProject(p) {
   if (!p || typeof p !== 'object' || !Array.isArray(p.segs) || !p.nodes || !SYS[p.system]) return false;
   return Object.values(p.nodes).every(n => [n.x, n.y, n.z].every(Number.isFinite))
     && p.segs.every(s => p.nodes[s.a] && p.nodes[s.b] && SYS[p.system].diameters.includes(s.d) && (s.len === null || s.len > 0)
-      && (!s.hang || HANG_NAME[s.hang]) && (!s.struts || Array.isArray(s.struts) && s.struts.every(validStrut)))
+      && (!s.hang || HANG_NAME[s.hang]) && (!s.taps || Array.isArray(s.taps) && s.taps.every(t => Number.isFinite(t.at) && USE_NAME[t.use]))
+      && (!s.struts || Array.isArray(s.struts) && s.struts.every(validStrut)))
     && (!p.cross || Array.isArray(p.cross) && p.cross.every(validCross));
 }
 function load() {
@@ -104,11 +106,11 @@ function hit(w) {
 }
 // делит участок, возвращает новый узел и задачу «спросить расстояние»
 function split(p, segId, t) {
-  const s = p.segs.find(q => q.id === segId), id = uid(), total = s.len, struts = s.struts || [];
+  const s = p.segs.find(q => q.id === segId), id = uid(), total = s.len, struts = s.struts || [], taps = s.taps || [];
   p.nodes[id] = mix(p.nodes[s.a], p.nodes[s.b], t);
-  const rest = { ...s, id: uid(), a: id, len: null, struts: [] };
+  const rest = { ...s, id: uid(), a: id, len: null, struts: [], taps: [] };
   s.b = id; s.len = null; p.segs.push(rest);
-  return { node: id, ask: total ? { type: 'split', first: s.id, rest: rest.id, total, from: s.a, struts } : null };
+  return { node: id, ask: total ? { type: 'split', first: s.id, rest: rest.id, total, from: s.a, struts, taps } : null };
 }
 function commitLine(start, ax) {
   const p = cur(), asks = []; remember();
@@ -182,6 +184,7 @@ function askSplit(q, done) {
       else { const part = f => ({ supports: z.supports.filter(u => f(u.at)), rods: z.rods ? z.rods.filter(r => f(r.at)) : z.rods }); A.push({ ...z, to: v, ...part(m => m <= v) }); B.push(shiftStrut({ ...z, id: uid(), from: v, ...part(m => m > v) }, v)); }
     }
     p.segs.find(s => s.id === q.first).struts = A; p.segs.find(s => s.id === q.rest).struts = B;
+    p.segs.find(s => s.id === q.first).taps = q.taps.filter(t => t.at <= v); p.segs.find(s => s.id === q.rest).taps = q.taps.filter(t => t.at > v).map(t => ({ ...t, at: r2(t.at - v) }));
     // поперечные: повторы раскладываем по одному и переносим на нужный кусок трубы
     p.cross = p.cross.flatMap(x => {
       if (!x.hits.some(t => t.seg === q.first)) return [x];
@@ -197,7 +200,28 @@ function askSplit(q, done) {
   sheet(`Эта труба ${fmt(q.total)} м. Где врезка?`, field('Метров от синей точки до врезки', i), err,
     row(btn('Готово', ok, 'main'), btn('Не знаю', done), btn('Отменить линию', undo)));
 }
-function editSeg(id, fresh, done = closeAndRender) {
+const snapTap = (m, len) => Math.max(0, Math.min(len, Math.round(m * 10) / 10));
+function addTap(p, s, m) {
+  const t = { id: uid(), at: snapTap(m, s.len), sku: (SYS[p.system].taps?.[s.d] || [])[0]?.sku || null, use: 'out', valve: false };
+  remember(); (s.taps ||= []).push(t); changed(); editTap(s.id, t.id);
+}
+function editTap(id, tid) {
+  const p = cur(), s = p.segs.find(q => q.id === id), t = s?.taps?.find(q => q.id === tid); if (!t) return closeAndRender();
+  selected = { seg: id, tap: tid }; render();
+  const list = SYS[p.system].taps?.[s.d] || [], at = input(fmt(t.at)), use = select(USE_NAME, t.use), err = el('p', 'err');
+  const threads = [...new Set(list.map(x => x.thread))], now = list.find(x => x.sku === t.sku), th = select(Object.fromEntries(threads.map(x => [x, x])), now?.thread || threads[0] || '');
+  const sku = el('select'), fill = keep => { sku.replaceChildren(...list.filter(x => x.thread === th.value).map(x => new Option(`${x.kind} · ${x.sku}`, x.sku))); if (keep && now) sku.value = now.sku; };
+  fill(true); th.onchange = () => fill(false);
+  const valve = el('input'); valve.type = 'checkbox'; valve.checked = t.valve; const vl = el('label', 'check'); vl.append(valve, 'Поставить кран на выход');
+  const ok = () => {
+    const v = num(at.value); if (!(v >= 0 && (!s.len || v <= s.len))) return err.textContent = `Место: от 0 до ${fmt(s.len || 0)} м`;
+    remember(); Object.assign(t, { at: v, use: use.value, sku: sku.value || null, valve: valve.checked }); changed(); closeAndRender();
+  };
+  sheet(`Рокев (седло) на трубе Ø${s.d}`, row(field('Место от начала трубы, м', at), field('Для чего', use)),
+    ...(list.length ? [row(field('Резьба выхода', th), field('Какой рокев', sku))] : [el('p', 'err', `Рокевим с резьбой для Ø${s.d} в каталоге нет`)]), vl, err,
+    row(btn('Готово', ok, 'main'), btn('Удалить', () => { remember(); s.taps = s.taps.filter(q => q !== t); closeSheet(); changed(); }, 'danger')));
+}
+function editSeg(id, fresh, done = closeAndRender, m = null) {
   const p = cur(), s = p.segs.find(q => q.id === id); if (!s) return done();
   selected = { seg: id }; render();
   const D = SYS[p.system], len = input(s.len ? fmt(s.len) : ''), err = el('p', 'err');
@@ -213,7 +237,9 @@ function editSeg(id, fresh, done = closeAndRender) {
   len.onkeydown = e => { if (e.key === 'Enter') ok(); };
   const del = btn(fresh ? 'Отменить линию' : 'Удалить', fresh ? undo : () => { remember(); p.segs = p.segs.filter(q => q.id !== id); cleanup(p); closeSheet(); changed(); }, 'danger');
   sheet(fresh ? 'Новая труба' : 'Труба', row(field('Длина, м', len), field('Диаметр', dia)), field('Подвес', hang), field('Опуск: длина шпильки от юнистрата до трубы, м', drop), err, row(btn('Готово', ok, 'main'), del),
-    ...(fresh ? [] : [btn('Юнистрат и опоры на этой трубе', () => { ok(); if (p.segs.some(q => q.id === id) && !err.textContent) editHang(id); }, 'wide')]));
+    ...(fresh ? [] : [...(s.taps || []).map(t => btn(`◉ Рокев на ${fmt(t.at)} м: ${USE_NAME[t.use].toLowerCase()}`, () => editTap(id, t.id), 'wide')),
+      btn('+ Рокев (седло): выход, часы, датчик', () => { ok(); if (err.textContent) return; if (!(s.len > 0)) { editSeg(id); return toast('Сначала впиши длину трубы'); } addTap(p, s, (m ?? 0.5) * s.len); }, 'wide'),
+      btn('Юнистрат и опоры на этой трубе', () => { ok(); if (p.segs.some(q => q.id === id) && !err.textContent) editHang(id); }, 'wide')]));
 }
 const r2 = v => Math.round(v * 100) / 100;
 function evenSupports(from, to, every, type) {
@@ -231,6 +257,8 @@ function editHang(id) {
   selected = { seg: id }; render();
   if (!(s.len > 0)) return editSeg(id);
   const kids = [];
+  if (!p.cross.some(x => x.hits.some(t => t.seg === id))) kids.push(btn('Кусочки поперёк на всю длину', () => crossAlong(id), 'wide'));
+  for (const x of p.cross) if (x.hits.some(t => t.seg === id)) kids.push(btn(`▬ Поперечный юнистрат: ${x.count} шт`, () => editCross(x.id), 'wide'));
   if (s.hang !== 'M') {
     kids.push(el('p', '', `Сейчас: ${HANG_NAME[s.hang || 'A']}.`),
       btn('Править расстановку самому', () => { remember(); toManual(p, s); changed(); editHang(id); }, 'main wide'),
@@ -281,9 +309,26 @@ function editCross(id) {
     for (const q of lines) { q.t.at = num(q.at.value); q.t.len = num(q.l.value) > 0 ? num(q.l.value) : null; }
     changed(); closeAndRender();
   };
-  sheet(`Поперечный юнистрат: линий ${x.hits.length}`, field('Длина юнистрата, м', len), ...lines.map(q => q.r),
-    row(field('Опора', type), field('Опор на один', n), field('Шпилька опоры, м', rod)), row(field('Сколько таких', count), field('Через, м', every)), err,
+  const A = p.segs.find(q => q.id === x.hits[0].seg), more = p.segs.filter(q => q.len > 0 && !x.hits.some(t => t.seg === q.id) && parallel(p, A, q));
+  const add = more.length ? [field('Добавить ещё трубу', (() => { const sel = select({ '': 'Выбери…', ...Object.fromEntries(more.map(q => [q.id, `Ø${q.d}, ${fmt(q.len)} м`])) }, ''); sel.onchange = () => {
+    const q = more.find(k => k.id === sel.value); if (!q) return; remember(); if (q.hang !== 'M') { q.hang = 'M'; q.struts = []; }
+    const u = dirVec(p.nodes[A.a], p.nodes[A.b]), rev = dirVec(p.nodes[q.a], p.nodes[q.b]).reduce((m, c, i) => m + c * u[i], 0) < 0;
+    x.hits.push({ seg: q.id, at: rev ? q.len : Math.min(x.hits[0].at, q.len), len: null }); if (x.len === 0.3) x.len = 0.7; changed(); editCross(id); }; return sel; })())] : [];
+  const full = btn('На всю длину труб', () => { const E = num(every.value); if (!(E >= 0.1)) return err.textContent = 'Сначала впиши, через сколько метров'; remember(); x.every = E; if (num(len.value) > 0) x.len = num(len.value); x.supType = type.value; fillCross(p, x); changed(); editCross(id); });
+  sheet(`Поперечный юнистрат: линий ${x.hits.length}`, field('Длина одного кусочка, м', len), ...lines.map(q => q.r),
+    row(field('Опора', type), field('Опор на один', n), field('Шпилька опоры, м', rod)), row(field('Сколько таких', count), field('Через, м', every), full), ...add, err,
     row(btn('Готово', ok, 'main'), btn('Удалить', () => { remember(); p.cross = p.cross.filter(q => q !== x); closeSheet(); changed(); }, 'danger')));
+}
+// кусочки на всю длину труб с шагом x.every
+function fillCross(p, x) {
+  const seg = t => p.segs.find(q => q.id === t.seg), dir = s => dirVec(p.nodes[s.a], p.nodes[s.b]), d0 = dir(seg(x.hits[0]));
+  for (const t of x.hits) { const s = seg(t); t.at = dir(s).reduce((m, c, i) => m + c * d0[i], 0) < 0 ? s.len : 0; }
+  x.count = Math.min(500, Math.floor(Math.min(...x.hits.map(t => seg(t).len)) / x.every + 1e-6) + 1);
+}
+function crossAlong(id) { // кнопка на одной трубе
+  const p = cur(), s = p.segs.find(q => q.id === id); remember(); s.hang = 'M'; s.struts = [];
+  const x = { id: uid(), len: 0.3, supType: Math.abs(dirVec(p.nodes[s.a], p.nodes[s.b])[2]) > 0.9 ? 'D' : 'A', supN: 2, supRod: null, count: 1, every: stepM(p, s), hits: [{ seg: id, at: 0, len: null }] };
+  fillCross(p, x); p.cross.push(x); changed(); editCross(x.id);
 }
 function commitCross(g) {
   const p = cur(), A = p.segs.find(q => q.id === g.seg), B = p.segs.find(q => q.id === g.other.seg);
@@ -300,6 +345,8 @@ function commitCross(g) {
   remember();
   const auto = hits.filter(h => h.s.hang !== 'M'); for (const h of auto) { h.s.hang = 'M'; h.s.struts = []; }
   const x = { id: uid(), len: null, supType: 'A', supN: 2, supRod: null, count: 1, every: stepM(p, A), hits: hits.map(h => ({ seg: h.s.id, at: snapM(h.t * h.s.len, h.s.len), len: null })) };
+  x.len = hits.length > 1 ? 0.7 : 0.3;
+  if (Math.abs(dirVec(p.nodes[A.a], p.nodes[A.b])[2]) > 0.9) { x.supType = 'D'; fillCross(p, x); }
   p.cross.push(x); changed(); editCross(x.id);
   if (auto.length) toast('Автоматический подвес на этих трубах выключен');
 }
@@ -414,6 +461,20 @@ function drawCross(p, x) {
     for (let i = 0; i < n; i++) { const k = n === 1 ? 0.5 : i / (n - 1), c = { x: l.a.x + (l.b.x - l.a.x) * k, y: l.a.y + (l.b.y - l.a.y) * k }; S('path', { d: supPath(x.supType, c, d), class: 'sup' + x.supType }, g); }
   }
 }
+function tapPos(p, s, t) {
+  const vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6, c = iso(mix(p.nodes[s.a], p.nodes[s.b], s.len > 0 ? Math.max(0, Math.min(1, t.at / s.len)) : 0.5));
+  return { c, e: { x: c.x - (vert ? 30 : 0), y: c.y + (vert ? 0 : 30) } };
+}
+function drawTap(p, s, t) {
+  const { c, e } = tapPos(p, s, t), g = S('g', { class: 'tap' + (selected?.tap === t.id ? ' tsel' : '') });
+  S('line', { x1: c.x, y1: c.y, x2: e.x, y2: e.y }, g); S('circle', { cx: c.x, cy: c.y, r: 5, class: 'dot' }, g); S('circle', { cx: e.x, cy: e.y, r: 11 }, g);
+  S('text', { x: e.x, y: e.y + 5, 'text-anchor': 'middle' }, g).textContent = USE_MARK[t.use];
+}
+function hitTap(w) {
+  const p = cur();
+  for (const s of p.segs) for (const t of s.taps || []) { const { c, e } = tapPos(p, s, t); if (Math.hypot(e.x - w.x, e.y - w.y) < 20 / view.k + 4 || Math.hypot(c.x - w.x, c.y - w.y) < 8 / view.k) return { s: s.id, t: t.id }; }
+  return null;
+}
 function hitCross(w) {
   const p = cur();
   for (const x of p.cross) for (const { a, b } of crossLines(p, x)) {
@@ -424,7 +485,7 @@ function hitCross(w) {
 }
 function supPath(type, c, d) {
   const e = [d[1], -d[0]], P = (k, w) => `${c.x + d[0] * k + e[0] * w} ${c.y + d[1] * k + e[1] * w}`;
-  return { A: `M${P(0, 0)}L${P(14, 0)}M${P(14, -6)}L${P(14, 6)}`, B: `M${P(0, 0)}L${P(16, 0)}M${P(16, -9)}L${P(16, 9)}M${P(20, -9)}L${P(20, 9)}`, C: `M${P(0, 0)}L${P(17, 0)}L${P(17, 13)}Z` }[type];
+  return { A: `M${P(0, 0)}L${P(14, 0)}M${P(14, -6)}L${P(14, 6)}`, B: `M${P(0, 0)}L${P(16, 0)}M${P(16, -9)}L${P(16, 9)}M${P(20, -9)}L${P(20, 9)}`, C: `M${P(0, 0)}L${P(17, 0)}L${P(17, 13)}Z`, D: `M${P(-5, -5)}L${P(5, 5)}M${P(-5, 5)}L${P(5, -5)}` }[type];
 }
 // юнистрат, шпильки и опоры одного участка. Расстановка условная: масштаб рисунка не точный
 function hangLayout(p, s) {
@@ -471,6 +532,7 @@ function drawScene() {
   }
   for (const s of p.segs) drawHang(p, s);
   for (const x of p.cross) drawCross(p, x);
+  for (const s of p.segs) for (const t of s.taps || []) drawTap(p, s, t);
   const deg = {}; for (const s of p.segs) for (const n of [s.a, s.b]) deg[n] = (deg[n] || 0) + 1;
   for (const [id, n] of Object.entries(p.nodes)) {
     const c = iso(n), open = deg[id] === 1 && !p.ends[id];
@@ -478,7 +540,7 @@ function drawScene() {
   }
   // подписи: ищем место, где они не закрывают друг друга и точки
   const count = {}; for (const s of p.segs) count[s.d] = (count[s.d] || 0) + 1;
-  const main = +Object.keys(count).sort((a, b) => count[b] - count[a])[0], boxes = Object.values(p.nodes).map(n => { const c = iso(n); return { x: c.x - 9, y: c.y - 9, w: 18, h: 18 }; });
+  const main = +Object.keys(count).sort((a, b) => count[b] - count[a])[0], boxes = [...Object.values(p.nodes).map(iso), ...p.segs.flatMap(s => (s.taps || []).map(t => tapPos(p, s, t).e))].map(c => ({ x: c.x - 11, y: c.y - 11, w: 22, h: 22 }));
   for (const s of p.segs) {
     const text = `${s.len > 0 ? fmt(s.len) + ' м' : '? м'}${s.d === main ? '' : ' Ø' + s.d}`, w = text.length * 9 + 6, h = 20;
     const vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6;
@@ -542,7 +604,7 @@ svg.addEventListener('pointerdown', e => {
   }
   let start = h;
   if (!h && (separate || !p.segs.length)) start = { point: unIso(w) };
-  drag = { sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, start: separate && h ? null : start, hit: h, moved: false };
+  drag = { sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, start: separate && h ? null : start, hit: h, w, tap: hitTap(w), moved: false };
 });
 svg.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId)) return;
@@ -579,7 +641,8 @@ function up(e, cancel) {
   if (g.strut && g.moved && g.strut.other) return commitCross(g.strut);
   if (g.strut) { if (!g.moved) { drawScene(); return tapHang(g.strut); } return commitStrut(g.strut); }
   if (g.moved && g.start && g.ax) { closeSheet(); return commitLine(g.start, g.ax); }
-  if (!g.moved && g.hit) return g.hit.node ? editNode(g.hit.node) : editSeg(g.hit.seg);
+  if (!g.moved && g.tap) return editTap(g.tap.s, g.tap.t);
+  if (!g.moved && g.hit) return g.hit.node ? editNode(g.hit.node) : editSeg(g.hit.seg, false, closeAndRender, along(g.hit.seg, g.w));
   if (!g.moved) closeSheet();
   drawScene();
 }
@@ -613,7 +676,7 @@ function render() {
   const links = [...r.warnings.filter(w => w.kind === 'len'), ...warn];
   if (ends) links.push({ text: `Не указано, что на концах трубы: ${ends}. Нажми на оранжевую точку`, node: r.warnings.find(w => w.kind === 'end').node });
   for (const w of links) {
-    const go = w.node || w.seg || w.cross ? () => { document.body.classList.remove('showlist'); w.cross ? editCross(w.cross) : w.kind === 'hang' ? editHang(w.seg) : w.seg ? editSeg(w.seg) : (selected = { node: w.node }, drawScene(), editNode(w.node)); } : null;
+    const go = w.node || w.seg || w.cross ? () => { document.body.classList.remove('showlist'); w.tap ? editTap(w.seg, w.tap) : w.cross ? editCross(w.cross) : w.kind === 'hang' ? editHang(w.seg) : w.seg ? editSeg(w.seg) : (selected = { node: w.node }, drawScene(), editNode(w.node)); } : null;
     const b = btn('⚠ ' + w.text, go, 'warn noprint-btn'); b.disabled = !go; box.append(b);
   }
   if (p.bought) {
