@@ -5,6 +5,7 @@ const SYS = { PE: PIPE_DATA_PE, PPR: PIPE_DATA };
 const SYS_NAME = { PE: 'PE + электрофитинги Plasson', PPR: 'PP-R Polyroll (Huliot)' };
 const HANG_NAME = { A: 'Юнистрат к существующей опоре', B: 'Новая опора: Т-консоль', C: 'Новая опора: «Г» с диагональю', shared: 'На соседнем юнистрате (общий)', none: 'Без подвеса', M: 'Юнистрат ставлю сам' };
 const SUP_NAME = { A: 'К существующей опоре', B: 'Т-консоль', C: '«Г» с диагональю', D: 'Прямо в стену (анкер)' };
+const FIX_NAME = { rod: 'На шпильках', flush: 'Вплотную к юнистрату' };
 const USE_NAME = { out: 'Просто выход', gauge: 'Часы (манометр)', sensor: 'Датчик' }, USE_MARK = { out: 'В', gauge: 'Ч', sensor: 'Д' };
 const END_NAME = { connect: 'Подключение, ничего не нужно', cap: 'Заглушка', valve: 'Кран', thread: 'Переход на резьбу' };
 const HANG_FIELDS = [['rodLen', 'Шпилька к шелету, длина, м'], ['rodNut', 'Гаек на шпильку'], ['rodWasher', 'Шайб на шпильку'],
@@ -27,6 +28,7 @@ let app, undoStack = [], lastD = 50, lastHang = 'A', separate = false, strutMode
 // старые сохранения: новые поля подвеса
 function upgrade(p) {
   p.cross ||= [];
+  for (const x of p.cross) if (x.flush === undefined) x.flush = x.supType === 'D'; // кусочки на стене: труба вплотную
   const h = p.settings.hang;
   for (const k in HANG) if (h[k] === undefined) { h[k] = clone(HANG[k]); if (HANG.assumed.includes(k) && !h.assumed.includes(k)) h.assumed.push(k); }
   return p;
@@ -294,7 +296,7 @@ function editCross(id) {
   rod.placeholder = fmt(p.settings.hang.attRod);
   const lines = x.hits.map(t => {
     const s = p.segs.find(q => q.id === t.seg), at = input(fmt(t.at)), l = input(t.len ? fmt(t.len) : ''); l.placeholder = fmt(p.settings.hang.rodLen);
-    const r = row(field(`Труба Ø${s.d} ${fmt(s.len || 0)} м: место, м`, at), field('Шпилька, м', l));
+    const r = row(field(`Труба Ø${s.d} ${fmt(s.len || 0)} м: место, м`, at), ...(x.flush ? [] : [field('Шпилька, м', l)]));
     if (x.hits.length > 1) { const del = btn('✕', () => { remember(); x.hits = x.hits.filter(q => q !== t); changed(); editCross(id); }, 'danger'); del.style.flex = '0 0 46px'; del.style.alignSelf = 'end'; del.setAttribute('aria-label', 'Снять трубу'); r.append(del); }
     return { t, s, at, l, r };
   });
@@ -309,14 +311,15 @@ function editCross(id) {
     for (const q of lines) { q.t.at = num(q.at.value); q.t.len = num(q.l.value) > 0 ? num(q.l.value) : null; }
     changed(); closeAndRender();
   };
+  const fix = select(FIX_NAME, x.flush ? 'flush' : 'rod'); fix.onchange = () => { remember(); x.flush = fix.value === 'flush'; changed(); editCross(id); };
   const A = p.segs.find(q => q.id === x.hits[0].seg), more = p.segs.filter(q => q.len > 0 && !x.hits.some(t => t.seg === q.id) && parallel(p, A, q));
   const add = more.length ? [field('Добавить ещё трубу', (() => { const sel = select({ '': 'Выбери…', ...Object.fromEntries(more.map(q => [q.id, `Ø${q.d}, ${fmt(q.len)} м`])) }, ''); sel.onchange = () => {
     const q = more.find(k => k.id === sel.value); if (!q) return; remember(); if (q.hang !== 'M') { q.hang = 'M'; q.struts = []; }
     const u = dirVec(p.nodes[A.a], p.nodes[A.b]), rev = dirVec(p.nodes[q.a], p.nodes[q.b]).reduce((m, c, i) => m + c * u[i], 0) < 0;
     x.hits.push({ seg: q.id, at: rev ? q.len : Math.min(x.hits[0].at, q.len), len: null }); if (x.len === 0.3) x.len = 0.7; changed(); editCross(id); }; return sel; })())] : [];
   const full = btn('На всю длину труб', () => { const E = num(every.value); if (!(E >= 0.1)) return err.textContent = 'Сначала впиши, через сколько метров'; remember(); x.every = E; if (num(len.value) > 0) x.len = num(len.value); x.supType = type.value; fillCross(p, x); changed(); editCross(id); });
-  sheet(`Поперечный юнистрат: линий ${x.hits.length}`, field('Длина одного кусочка, м', len), ...lines.map(q => q.r),
-    row(field('Опора', type), field('Опор на один', n), field('Шпилька опоры, м', rod)), row(field('Сколько таких', count), field('Через, м', every), full), ...add, err,
+  sheet(`Поперечный юнистрат: линий ${x.hits.length}`, field('Как держится труба', fix), field('Длина одного кусочка, м', len), ...lines.map(q => q.r),
+    row(field('Опора', type), field('Опор на один', n), ...(x.supType === 'D' ? [] : [field('Шпилька опоры, м', rod)])), row(field('Сколько таких', count), field('Через, м', every), full), ...add, err,
     row(btn('Готово', ok, 'main'), btn('Удалить', () => { remember(); p.cross = p.cross.filter(q => q !== x); closeSheet(); changed(); }, 'danger')));
 }
 // кусочки на всю длину труб с шагом x.every
@@ -327,7 +330,7 @@ function fillCross(p, x) {
 }
 function crossAlong(id) { // кнопка на одной трубе
   const p = cur(), s = p.segs.find(q => q.id === id); remember(); s.hang = 'M'; s.struts = [];
-  const x = { id: uid(), len: 0.3, supType: Math.abs(dirVec(p.nodes[s.a], p.nodes[s.b])[2]) > 0.9 ? 'D' : 'A', supN: 2, supRod: null, count: 1, every: stepM(p, s), hits: [{ seg: id, at: 0, len: null }] };
+  const x = { id: uid(), len: 0.3, supType: Math.abs(dirVec(p.nodes[s.a], p.nodes[s.b])[2]) > 0.9 ? 'D' : 'A', supN: 2, supRod: null, count: 1, every: stepM(p, s), flush: Math.abs(dirVec(p.nodes[s.a], p.nodes[s.b])[2]) > 0.9, hits: [{ seg: id, at: 0, len: null }] };
   fillCross(p, x); p.cross.push(x); changed(); editCross(x.id);
 }
 function commitCross(g) {
@@ -344,9 +347,9 @@ function commitCross(g) {
   if (hits.some(h => !(h.s.len > 0))) { editSeg(hits.find(h => !(h.s.len > 0)).s.id); return toast('Сначала впиши длину трубы'); }
   remember();
   const auto = hits.filter(h => h.s.hang !== 'M'); for (const h of auto) { h.s.hang = 'M'; h.s.struts = []; }
-  const x = { id: uid(), len: null, supType: 'A', supN: 2, supRod: null, count: 1, every: stepM(p, A), hits: hits.map(h => ({ seg: h.s.id, at: snapM(h.t * h.s.len, h.s.len), len: null })) };
+  const x = { id: uid(), len: null, supType: 'A', supN: 2, supRod: null, count: 1, every: stepM(p, A), flush: false, hits: hits.map(h => ({ seg: h.s.id, at: snapM(h.t * h.s.len, h.s.len), len: null })) };
   x.len = hits.length > 1 ? 0.7 : 0.3;
-  if (Math.abs(dirVec(p.nodes[A.a], p.nodes[A.b])[2]) > 0.9) { x.supType = 'D'; fillCross(p, x); }
+  if (Math.abs(dirVec(p.nodes[A.a], p.nodes[A.b])[2]) > 0.9) { x.supType = 'D'; x.flush = true; fillCross(p, x); }
   p.cross.push(x); changed(); editCross(x.id);
   if (auto.length) toast('Автоматический подвес на этих трубах выключен');
 }
@@ -391,19 +394,20 @@ function editStrut(id, zid) {
     .flatMap(g => (g.struts || []).filter(k => !k.host).map(k => [k.id, `С трубой Ø${g.d} ${fmt(g.len || 0)} м: юнистрат ${fmt(k.from)}–${fmt(k.to)} м`]));
   const used = p.segs.some(g => (g.struts || []).some(k => k.host === z.id)), host = select({ '': 'Свой', ...Object.fromEntries(free) }, z.host || '');
   host.onchange = () => { remember(); z.host = host.value || null; changed(); editStrut(id, zid); };
+  const fix = select(FIX_NAME, z.flush ? 'flush' : 'rod'); fix.onchange = () => { remember(); z.flush = fix.value === 'flush'; changed(); editStrut(id, zid); };
   // шпильки
   const step = stepM(p, s), rodsNow = () => z.rods || evenSupports(z.from, z.to, step, 'A').map(u => ({ at: u.at, len: null }));
   const setRods = f => { remember(); z.rods = f(rodsNow().map(r => ({ ...r }))).sort((a, b) => a.at - b.at); changed(); rodsOpen = true; editStrut(id, zid); };
   const rods = [...rodsNow()].sort((a, b) => a.at - b.at), box = el('details'); box.open = rodsOpen; box.ontoggle = () => rodsOpen = box.open;
-  box.append(el('summary', '', `Шпильки и шелеты: ${rods.length}${z.rods ? ', расставлены вручную' : `, каждые ${fmt(step)} м`}`));
-  const rh = el('div', 'sup rodrow mute'); rh.append(el('span', '', 'Место, м'), el('span', '', 'Длина, м'), el('span')); box.append(rh);
+  box.append(el('summary', '', `${z.flush ? 'Шелеты вплотную' : 'Шпильки и шелеты'}: ${rods.length}${z.rods ? ', расставлены вручную' : `, каждые ${fmt(step)} м`}`));
+  const rh = el('div', 'sup rodrow mute'); rh.append(el('span', '', 'Место, м'), el('span', '', z.flush ? '' : 'Длина, м'), el('span')); box.append(rh);
   rods.forEach((r, i) => {
     const at = input(fmt(r.at)), len = input(r.len ? fmt(r.len) : ''); len.placeholder = fmt(z.drop || p.settings.hang.rodLen);
     at.setAttribute('aria-label', 'Место шпильки, м'); len.setAttribute('aria-label', 'Длина шпильки, м');
     at.onchange = () => { const v = num(at.value); if (!(v >= z.from && v <= z.to)) { at.value = fmt(r.at); return toast(`Шпилька должна быть на юнистрате: ${fmt(z.from)}–${fmt(z.to)} м`); } setRods(l => (l[i].at = v, l)); };
     len.onchange = () => setRods(l => (l[i].len = num(len.value) > 0 ? num(len.value) : null, l));
     const x = btn('✕', () => setRods(l => l.filter((_, k) => k !== i)), 'danger'); x.setAttribute('aria-label', 'Убрать шпильку');
-    const line = el('div', 'sup rodrow'); line.append(at, len, x); box.append(line);
+    const line = el('div', 'sup rodrow'); line.append(at, z.flush ? el('span', 'mute', 'вплотную') : len, x); box.append(line);
   });
   const rAt = input(''), rEvery = input(fmt(step)); rAt.placeholder = 'место';
   box.append(row(field('Новая шпилька на, м', rAt), btn('+ Шпилька', () => { const v = num(rAt.value); if (!(v >= z.from && v <= z.to)) return toast(`Впиши место: ${fmt(z.from)}–${fmt(z.to)} м`); setRods(l => [...l, { at: v, len: null }]); })),
@@ -411,7 +415,7 @@ function editStrut(id, zid) {
     ...(z.rods ? [btn('Вернуть автоматические шпильки', () => { remember(); z.rods = null; changed(); editStrut(id, zid); }, 'wide')] : []));
   const every = input(fmt(p.settings.hang.attEvery)), all = select(SUP_NAME, z.supports[0]?.type || 'A');
   const head = el('div', 'sup mute'); head.append(el('span', '', 'Место, м'), el('span', '', 'Опора'), el('span', '', 'Шпилька, м'), el('span'));
-  sheet('Юнистрат', row(field('От, м', from), field('До, м', to), field('Опуск до трубы, м', drop)), err, cutsTxt,
+  sheet('Юнистрат', row(field('От, м', from), field('До, м', to), ...(z.flush ? [] : [field('Опуск до трубы, м', drop)])), err, cutsTxt, field('Как держится труба', fix),
     ...(free.length && !used ? [field('На каком юнистрате висит эта труба', host)] : []), ...(used ? [el('p', 'mute', 'На этом юнистрате висит ещё одна труба.')] : []), box,
     ...(z.host ? [] : [...(joints ? [joinL] : []),
     el('h3', '', `Опоры: ${z.supports.length}`), ...(sups.length ? [head, ...sups] : []),
@@ -441,24 +445,25 @@ let preview = null;
 // поперечные юнистраты: отрезки на экране
 function crossLines(p, x) {
   const hits = x.hits.map(t => ({ t, s: p.segs.find(q => q.id === t.seg) })).filter(q => q.s && q.s.len > 0); if (!hits.length) return [];
-  const dir = s => dirVec(p.nodes[s.a], p.nodes[s.b]), d0 = dir(hits[0].s), vert = Math.abs(d0[2]) > 0.9, o = vert ? { x: 26, y: 0 } : { x: 0, y: -26 }, out = [];
+  const dir = s => dirVec(p.nodes[s.a], p.nodes[s.b]), d0 = dir(hits[0].s), vert = Math.abs(d0[2]) > 0.9, o = x.flush ? { x: 0, y: 0 } : vert ? { x: 26, y: 0 } : { x: 0, y: -26 }, out = [];
   for (let i = 0; i < x.count; i++) {
     const pts = hits.map(({ t, s }) => { const sign = dir(s).reduce((m, c, k) => m + c * d0[k], 0) < 0 ? -1 : 1, m = (t.at + i * x.every * sign) / s.len; return m < -1e-6 || m > 1 + 1e-6 ? null : iso(mix(p.nodes[s.a], p.nodes[s.b], m)); }).filter(Boolean);
     if (!pts.length) continue;
     const top = pts.map(q => ({ x: q.x + o.x, y: q.y + o.y })); let a = top[0], b = top[0], far = -1;
     for (const u of top) for (const v of top) { const d = Math.hypot(u.x - v.x, u.y - v.y); if (d > far) { far = d; a = u; b = v; } }
     const ux = far > 1 ? (b.x - a.x) / far : 1, uy = far > 1 ? (b.y - a.y) / far : 0;
-    out.push({ pts, top, a: { x: a.x - ux * 14, y: a.y - uy * 14 }, b: { x: b.x + ux * 14, y: b.y + uy * 14 }, o });
+    out.push({ vert, pts, top, a: { x: a.x - ux * 14, y: a.y - uy * 14 }, b: { x: b.x + ux * 14, y: b.y + uy * 14 }, o });
   }
   return out;
 }
 function drawCross(p, x) {
   const g = S('g', { class: 'hang' + (selected?.cross === x.id ? ' zsel' : '') });
   for (const l of crossLines(p, x)) {
-    l.pts.forEach((q, i) => { S('line', { x1: q.x, y1: q.y, x2: l.top[i].x, y2: l.top[i].y, class: 'rod own' }, g); S('circle', { cx: q.x, cy: q.y, r: 3, class: 'rodend' }, g); });
+    if (!x.flush) l.pts.forEach((q, i) => { S('line', { x1: q.x, y1: q.y, x2: l.top[i].x, y2: l.top[i].y, class: 'rod own' }, g); S('circle', { cx: q.x, cy: q.y, r: 3, class: 'rodend' }, g); });
     S('line', { x1: l.a.x, y1: l.a.y, x2: l.b.x, y2: l.b.y, class: 'strut' + (x.len > 0 ? '' : ' nolen') }, g);
-    const n = Math.min(x.supN, 6), d = l.o.x ? [1, 0] : [0, -1];
+    const n = Math.min(x.supN, 6), d = l.vert ? [1, 0] : [0, -1];
     for (let i = 0; i < n; i++) { const k = n === 1 ? 0.5 : i / (n - 1), c = { x: l.a.x + (l.b.x - l.a.x) * k, y: l.a.y + (l.b.y - l.a.y) * k }; S('path', { d: supPath(x.supType, c, d), class: 'sup' + x.supType }, g); }
+    if (x.flush) for (const c of l.pts) S('path', { d: `M${c.x - 6} ${c.y - 6}h12v12h-12z`, class: 'flush' }, g);
   }
 }
 function tapPos(p, s, t) {
@@ -487,6 +492,7 @@ function supPath(type, c, d) {
   const e = [d[1], -d[0]], P = (k, w) => `${c.x + d[0] * k + e[0] * w} ${c.y + d[1] * k + e[1] * w}`;
   return { A: `M${P(0, 0)}L${P(14, 0)}M${P(14, -6)}L${P(14, 6)}`, B: `M${P(0, 0)}L${P(16, 0)}M${P(16, -9)}L${P(16, 9)}M${P(20, -9)}L${P(20, 9)}`, C: `M${P(0, 0)}L${P(17, 0)}L${P(17, 13)}Z`, D: `M${P(-5, -5)}L${P(5, 5)}M${P(-5, 5)}L${P(5, -5)}` }[type];
 }
+const strutOff = (p, z) => z.flush ? 9 : 16 + Math.min(40, (z.drop || p.settings.hang.rodLen) * 24);
 // юнистрат, шпильки и опоры одного участка. Расстановка условная: масштаб рисунка не точный
 function hangLayout(p, s) {
   const h = p.settings.hang;
@@ -499,7 +505,7 @@ function drawHang(p, s) {
   const a = iso(p.nodes[s.a]), b = iso(p.nodes[s.b]), vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6, L = Math.hypot(b.x - a.x, b.y - a.y);
   const h = p.settings.hang, step = stepM(p, s);
   for (const z of hangLayout(p, s)) {
-    const off = 16 + Math.min(40, (z.drop || h.rodLen) * 24), ox = vert ? off : 0, oy = vert ? 0 : -off;
+    const off = strutOff(p, z), ox = vert ? off : 0, oy = vert ? 0 : -off;
     const at = (m, k = 1) => { const t = Math.max(0, Math.min(1, m / s.len)); return { x: a.x + (b.x - a.x) * t + ox * k, y: a.y + (b.y - a.y) * t + oy * k }; };
     const g = S('g', { class: 'hang' + (z.manual ? '' : ' auto') + (z.shared ? ' shared' : '') + (selected?.strut && selected.strut === z.id ? ' zsel' : '') });
     const hs = z.host && p.segs.find(q => q !== s && (q.struts || []).some(k => k.id === z.host && !k.host)), hz = hs?.struts.find(k => k.id === z.host);
@@ -508,10 +514,12 @@ function drawHang(p, s) {
       if (!hs) return at(m);
       const A = p.nodes[hs.a], B = p.nodes[hs.b], Q = mix(p.nodes[s.a], p.nodes[s.b], m / s.len), L2 = (B.x - A.x) ** 2 + (B.y - A.y) ** 2 + (B.z - A.z) ** 2;
       const m2 = Math.max(hz.from, Math.min(hz.to, hs.len * ((Q.x - A.x) * (B.x - A.x) + (Q.y - A.y) * (B.y - A.y) + (Q.z - A.z) * (B.z - A.z)) / L2));
-      const c = iso(mix(A, B, m2 / hs.len)), o = 16 + Math.min(40, (hz.drop || h.rodLen) * 24); return { x: c.x + (vert ? o : 0), y: c.y - (vert ? 0 : o) };
+      const c = iso(mix(A, B, m2 / hs.len)), o = strutOff(p, hz); return { x: c.x + (vert ? o : 0), y: c.y - (vert ? 0 : o) };
     };
-    if (z.rods) for (const r of z.rods) { const u = top(r.at), v = at(r.at, 0); S('line', { x1: u.x, y1: u.y, x2: v.x, y2: v.y, class: 'rod own' }, g); S('circle', { cx: v.x, cy: v.y, r: 3, class: 'rodend' }, g); }
-    const n = z.rods ? -1 : Math.min(Math.ceil((z.to - z.from) / step - 1e-6), Math.max(1, Math.floor(L * (z.to - z.from) / s.len / 9)));
+    const clip = (c, v) => S('path', { d: `M${c.x - 6} ${c.y - 6}h12v12h-12z`, class: 'flush' }, g);
+    if (z.flush) for (const m of z.rods ? z.rods.map(r => r.at) : evenSupports(z.from, z.to, Math.max(step, 13 * s.len / L), 'A').map(u => u.at)) clip(at(m, hs ? 0 : 0.5));
+    else if (z.rods) for (const r of z.rods) { const u = top(r.at), v = at(r.at, 0); S('line', { x1: u.x, y1: u.y, x2: v.x, y2: v.y, class: 'rod own' }, g); S('circle', { cx: v.x, cy: v.y, r: 3, class: 'rodend' }, g); }
+    const n = z.rods || z.flush ? -1 : Math.min(Math.ceil((z.to - z.from) / step - 1e-6), Math.max(1, Math.floor(L * (z.to - z.from) / s.len / 9)));
     for (let i = 0; i <= n; i++) { const m = z.from + (z.to - z.from) * i / n, u = top(m), v = at(m, 0); S('line', { x1: u.x, y1: u.y, x2: v.x, y2: v.y, class: 'rod' }, g); }
     if (hs) continue;
     const u = at(z.from), v = at(z.to); S('line', { x1: u.x, y1: u.y, x2: v.x, y2: v.y, class: 'strut' }, g);
@@ -519,7 +527,7 @@ function drawHang(p, s) {
     for (const q of z.supports) {
       S('path', { d: supPath(q.type, at(q.at), vert ? [1, 0] : [0, -1]), class: 'sup' + q.type }, g);
     }
-    if (z.drop) { const c = at(z.to, 0.5), t = S('text', { x: c.x + 6, y: c.y + 4, class: 'lbl drop' }, g); t.textContent = `↕ ${fmt(z.drop)} м`; }
+    if (z.drop && !z.flush) { const c = at(z.to, 0.5), t = S('text', { x: c.x + 6, y: c.y + 4, class: 'lbl drop' }, g); t.textContent = `↕ ${fmt(z.drop)} м`; }
   }
 }
 function drawScene() {
@@ -568,7 +576,7 @@ function hitPipe(w) { // труба или её юнистрат рядом
   const p = cur(); let best = null;
   for (const s of p.segs) {
     const vert = Math.abs(p.nodes[s.a].z - p.nodes[s.b].z) > 1e-6, a = iso(p.nodes[s.a]), b = iso(p.nodes[s.b]);
-    for (const off of [0, ...hangLayout(p, s).map(z => 16 + Math.min(40, (z.drop || p.settings.hang.rodLen) * 24))]) {
+    for (const off of [0, ...hangLayout(p, s).map(z => strutOff(p, z))]) {
       const q = { x: w.x - (vert ? off : 0), y: w.y + (vert ? 0 : off) }, t = along(s.id, q), d = Math.hypot(a.x + (b.x - a.x) * t - q.x, a.y + (b.y - a.y) * t - q.y);
       if (d < 24 / view.k && (!best || d < best.d)) best = { seg: s.id, d };
     }

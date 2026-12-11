@@ -146,7 +146,9 @@
       part('rod', 'Шпилька', 'מוט הברגה', n * len, a, 'м');
       const c = Math.round(len * 100) / 100; cuts.set(c, (cuts.get(c) || 0) + n);
     };
-    const hangers = (d, n, drop, a) => {
+    const hangers = (d, n, drop, a, flush) => {
+      // хомут прижимает трубу прямо к юнистрату: шпильки, гайки и шайбы не нужны
+      if (flush) { part(`flush:${d}`, `Шелет вплотную к юнистрату ${d}`, `שלה צמודה ליוניסטרט ${d}`, n, a); return; }
       part(`clamp:${d}`, `Шелет (хомут) ${d}`, `שלה / חבק ${d}`, n, a);
       rods(n, drop ?? h.rodLen, a || (drop == null && bad('rodLen')));
       nuts(n * h.rodNut, n * h.rodWasher, a);
@@ -204,10 +206,10 @@
           for (const u of z.supports) support(u.type, 1, u.rod > 0 ? u.rod : null, false);
         }
         const drop = z.drop > 0 ? z.drop : null, cov = covered[s.id] ||= [];
-        if (z.rods) for (const r of z.rods) { hangers(s.d, 1, r.len > 0 ? r.len : drop, false); cov.push(r.at); }
+        if (z.rods) for (const r of z.rods) { hangers(s.d, 1, r.len > 0 ? r.len : drop, false, z.flush); cov.push(r.at); }
         else {
           const n = ceil(L * 100 / step);
-          hangers(s.d, n + 1, drop, stepBad);
+          hangers(s.d, n + 1, drop, stepBad, z.flush);
           for (let i = 0; i <= n; i++) cov.push(z.from + L * i / n);
         }
       }
@@ -224,7 +226,7 @@
         support(x.supType, x.supN, x.supRod > 0 ? x.supRod : null, false);
         for (const t of hits) {
           const s = byId.get(t.seg), at = t.at + i * x.every * (dot(vec(first), vec(s)) < 0 ? -1 : 1);
-          hangers(s.d, 1, t.len > 0 ? t.len : null, false);
+          hangers(s.d, 1, t.len > 0 ? t.len : null, false, x.flush);
           (covered[s.id] ||= []).push(at);
           if (s.len > 0 && (at < -EPS || at > s.len + EPS)) out++;
         }

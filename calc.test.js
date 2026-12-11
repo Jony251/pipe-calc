@@ -236,3 +236,19 @@ test('две трубы вверх 3 м, кусочки 0.7 м каждые 0.5 
   const r = runPE(p); assert.equal(q(r,'clamp:50'), 14); assert.equal(q(r,'anchor'), 14); assert.equal(q(r,'strut'), 3); // 7 x 0.7: 4 из палки = 2 палки + запас
   assert.ok(!r.warnings.some(w => w.kind === 'hang'));
 });
+
+// ---------- шелет вплотную к юнистрату ----------
+test('поперечный вплотную: другой шелет, без шпилек, гаек и шайб', () => {
+  const r = runPE(crossP({ supType: 'D', flush: true }));
+  assert.equal(q(r,'flush:50'), 5); assert.equal(q(r,'flush:32'), 5); assert.equal(q(r,'anchor'), 10);
+  for (const k of ['clamp:50', 'clamp:32', 'rod', 'nut', 'washer']) assert.equal(q(r, k), 0, k);
+  assert.ok(!r.warnings.some(w => w.kind === 'hang'));
+});
+test('продольный вплотную: шпильки только у опор', () => {
+  const r = runPE(man(3, [strutOf(0, 3, [[0,'A'],[3,'A']], { flush: true })]));
+  assert.equal(q(r,'flush:50'), 7); assert.equal(q(r,'clamp:50'), 0); assert.equal(q(r,'nut'), 4);
+});
+test('оба вида шелетов в одном объекте не смешиваются', () => {
+  const p = crossP({ flush: true, supType: 'D' }); p.segs[0].struts = [strutOf(0, 2, [[0,'A'],[2,'A']])];
+  const r = runPE(p); assert.equal(q(r,'clamp:50'), 5); assert.equal(q(r,'flush:50'), 5);
+});
